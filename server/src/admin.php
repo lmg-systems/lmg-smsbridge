@@ -49,8 +49,8 @@ function admin(string $base): void
             sleep(1);
             $error = $hash === '' ? 'Falta definir admin_password_hash na configuração.' : 'Palavra-passe errada.';
         }
-        page('Entrar', '<form method="post" class="card narrow"><h2>Entrar</h2>'
-            . ($error ? '<p class="err">' . h($error) . '</p>' : '')
+        page('Entrar · LG-smsBridge', '<form method="post" class="card narrow"><h2>LG-smsBridge</h2>'
+            . ($error ? '<p class="errtxt">' . h($error) . '</p>' : '')
             . '<label>Palavra-passe<input type="password" name="password" autofocus required></label>'
             . '<button>Entrar</button></form>');
         return;
@@ -70,7 +70,7 @@ function admin(string $base): void
         }
     }
     housekeeping();
-    page('lg-smsbridge', dashboard($self, $flash));
+    page('LG-smsBridge', dashboard($self, $flash));
 }
 
 /** Runs a form action. Returns messages to show, or null to redirect. */
@@ -147,7 +147,7 @@ function form(string $self, string $action, string $label, array $hidden = [], s
 function dashboard(string $self, array $flash): string
 {
     $csrf = '<input type="hidden" name="csrf" value="' . h($_SESSION['csrf']) . '">';
-    $html = '<header><h1>lg-smsbridge</h1>' . form($self, 'logout', 'Sair', [], 'link') . '</header>';
+    $html = '<header><h1>LG-smsBridge</h1>' . form($self, 'logout', 'Sair', [], 'link') . '</header>';
     if ($flash) {
         $html .= '<p class="' . $flash[0] . '">' . $flash[1] . '</p>';
     }
@@ -164,7 +164,7 @@ function dashboard(string $self, array $flash): string
     $html .= '</section>';
 
     // Phones
-    $html .= '<section class="card"><h2>Telemóveis</h2><table><tr><th>Nome</th><th>Último contacto</th>'
+    $html .= '<section class="card"><h2>Telemóveis</h2><div class="tw"><table><tr><th>Nome</th><th>Último contacto</th>'
         . '<th>Estado</th><th>App</th><th>24 h</th><th></th></tr>';
     $poll = config()['poll_seconds'];
     foreach (q('SELECT * FROM devices ORDER BY id')->fetchAll() as $d) {
@@ -177,17 +177,17 @@ function dashboard(string $self, array $flash): string
             . form($self, 'device_toggle', $d['active'] ? 'Suspender' : 'Reativar', ['id' => $d['id']])
             . form($self, 'device_delete', 'Remover', ['id' => $d['id']], 'danger') . '</td></tr>';
     }
-    $html .= '</table>' . form($self, 'pair', 'Emparelhar um telemóvel') . '</section>';
+    $html .= '</table></div>' . form($self, 'pair', 'Emparelhar um telemóvel') . '</section>';
 
     // Clients
-    $html .= '<section class="card"><h2>Clientes</h2><table><tr><th>Nome</th><th>Utilizador</th><th>Estado</th><th></th></tr>';
+    $html .= '<section class="card"><h2>Clientes</h2><div class="tw"><table><tr><th>Nome</th><th>Utilizador</th><th>Estado</th><th></th></tr>';
     foreach (q('SELECT * FROM clients ORDER BY id')->fetchAll() as $c) {
         $html .= '<tr><td>' . h($c['name']) . '</td><td><code>' . h($c['username']) . '</code></td><td>'
             . ($c['active'] ? 'ativo' : 'suspenso') . '</td><td class="actions">'
             . form($self, 'client_reset', 'Nova palavra-passe', ['id' => $c['id']])
             . form($self, 'client_toggle', $c['active'] ? 'Suspender' : 'Reativar', ['id' => $c['id']]) . '</td></tr>';
     }
-    $html .= '</table><form method="post" class="row">' . $csrf . '<input type="hidden" name="action" value="client_add">'
+    $html .= '</table></div><form method="post" class="row">' . $csrf . '<input type="hidden" name="action" value="client_add">'
         . '<input name="name" placeholder="Nome (ex.: My app)"><input name="username" placeholder="utilizador" required>'
         . '<button>Criar cliente</button></form></section>';
 
@@ -197,7 +197,7 @@ function dashboard(string $self, array $flash): string
         . '<input name="text" placeholder="Texto" value="Teste lg-smsbridge" required><button>Pôr na fila</button></form></section>';
 
     // Messages
-    $html .= '<section class="card"><h2>Últimas mensagens</h2><table><tr><th>Criada</th><th>Para</th><th>Cliente</th>'
+    $html .= '<section class="card"><h2>Últimas mensagens</h2><div class="tw"><table><tr><th>Criada</th><th>Para</th><th>Cliente</th>'
         . '<th>Partes</th><th>Estado</th><th>Tent.</th><th>Erro</th><th></th></tr>';
     $labels = ['queued' => 'na fila', 'leased' => 'no telemóvel', 'sent' => 'enviada', 'delivered' => 'entregue',
         'undelivered' => 'não entregue', 'failed' => 'falhou', 'expired' => 'expirou'];
@@ -205,12 +205,12 @@ function dashboard(string $self, array $flash): string
                 ORDER BY m.id DESC LIMIT 50')->fetchAll() as $m) {
         $html .= '<tr><td>' . when((int) $m['created_at']) . '</td><td>' . h($m['to_number']) . '</td><td>'
             . h($m['username']) . '</td><td>' . (int) $m['parts'] . '</td><td><span class="st ' . h($m['status']) . '">'
-            . h($labels[$m['status']] ?? $m['status']) . '</span></td><td>' . (int) $m['attempts'] . '</td><td>'
-            . h($m['error']) . '</td><td>'
+            . h($labels[$m['status']] ?? $m['status']) . '</span></td><td>' . (int) $m['attempts'] . '</td><td class="errtxt">'
+            . str_replace('_', '_<wbr>', h($m['error'])) . '</td><td>'
             . (in_array($m['status'], ['queued', 'leased'], true) ? form($self, 'cancel', 'Cancelar', ['id' => $m['id']], 'link') : '')
             . '</td></tr>';
     }
-    return $html . '</table></section>';
+    return $html . '</table></div></section>';
 }
 
 function page(string $title, string $body): void
@@ -223,11 +223,11 @@ function page(string $title, string $body): void
         . 'main{max-width:1000px;margin:0 auto;padding:24px 16px}header{display:flex;justify-content:space-between;align-items:center}'
         . 'h1{font-size:20px;margin:0}h2{font-size:16px;margin:0 0 12px}.card{background:#fff;border:1px solid var(--bd);border-radius:10px;padding:16px;margin:16px 0}'
         . '.narrow{max-width:360px;margin:15vh auto}table{width:100%;border-collapse:collapse;margin-bottom:12px;font-size:14px}'
-        . 'th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--bd);vertical-align:middle}th{color:var(--mut);font-weight:500}'
+        . 'th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--bd);vertical-align:middle}th{white-space:nowrap}.tw{overflow-x:auto;margin-bottom:12px}.tw table{margin:0}td.nowrap{white-space:nowrap;overflow-wrap:normal}td.errtxt{font-size:12px;color:var(--mut);min-width:14ch;overflow-wrap:anywhere}th{color:var(--mut);font-weight:500}'
         . 'input{font:inherit;padding:7px 10px;border:1px solid var(--bd);border-radius:6px;min-width:0}label{display:grid;gap:4px;margin-bottom:12px}'
         . 'button{font:inherit;padding:7px 14px;border:0;border-radius:6px;background:var(--ac);color:#fff;cursor:pointer}'
         . 'button.danger{background:var(--err)}button.link{background:none;color:var(--ac);padding:0}form.inline{display:inline}'
-        . '.actions{white-space:nowrap}.actions form+form{margin-left:6px}.actions button{padding:4px 10px;font-size:13px}'
+        . '.actions form{display:inline-block;margin:2px 0}.actions form+form{margin-left:6px}.actions button{padding:4px 10px;font-size:13px}'
         . '.row{display:flex;gap:8px;flex-wrap:wrap}.row input{flex:1}.ok,.err{padding:10px 14px;border-radius:8px}'
         . '.ok{background:#e7f6ec;color:var(--ok)}.err{background:#fdecea;color:var(--err)}code.big{font-size:22px;letter-spacing:2px}'
         . '.stats{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin-top:16px}.stats div{background:#fff;border:1px solid var(--bd);border-radius:10px;padding:10px;text-align:center}'
@@ -235,6 +235,6 @@ function page(string $title, string $body): void
         . '.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}.dot.on{background:var(--ok)}.dot.off{background:#c4c9d2}'
         . '.st{padding:2px 8px;border-radius:10px;font-size:12px;background:#eef0f3}.st.delivered,.st.sent{background:#e7f6ec;color:var(--ok)}'
         . '.st.failed,.st.expired,.st.undelivered{background:#fdecea;color:var(--err)}.st.leased{background:#e8eefc;color:var(--ac)}'
-        . '@media(max-width:700px){.stats{grid-template-columns:repeat(3,1fr)}}'
+        . '@media(max-width:700px){.stats{grid-template-columns:repeat(3,1fr)}th,td{padding:6px 4px}.card{padding:14px 12px}}'
         . '</style></head><body><main>' . $body . '</main></body></html>';
 }
