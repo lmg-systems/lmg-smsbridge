@@ -154,6 +154,33 @@ try {
     check($c === 200 && str_contains($b, 'type="password"'), 'admin asks for a password');
     [$c] = http('POST', "$base/admin", null, [], ['password' => 'wrong']);
     check($c === 200, 'wrong admin password stays on login');
+
+    // Signed-in session (cookie jar) for the history page.
+    $jar = "$dir/cookies.txt";
+    $admin = function (string $method, string $url, ?array $form = null) use ($jar): array {
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_COOKIEJAR => $jar, CURLOPT_COOKIEFILE => $jar,
+            CURLOPT_CUSTOMREQUEST => $method]);
+        if ($form !== null) {
+            curl_setopt($ch, CURLOPT_POSTFIELDS, http_build_query($form));
+        }
+        $body = (string) curl_exec($ch);
+        $code = curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        curl_close($ch);
+        return [$code, $body];
+    };
+    [$c] = $admin('POST', "$base/admin", ['password' => 'admin-password-test']);
+    check($c === 302, 'admin login redirects');
+    [$c, $b] = $admin('GET', "$base/admin");
+    check(str_contains($b, 'Ver histórico'), 'dashboard links to the history');
+    [$c, $b] = $admin('GET', "$base/admin?view=history");
+    check($c === 200 && str_contains($b, '<h2>Histórico</h2>') && str_contains($b, '5 mensagens'), 'history lists all 5 messages');
+    [$c, $b] = $admin('GET', "$base/admin?view=history&status=failed");
+    check(str_contains($b, '1 mensagem ') && str_contains($b, 'RESULT_<wbr>ERROR_<wbr>NO_<wbr>SERVICE'), 'history filters by status');
+    [$c, $b] = $admin('GET', "$base/admin?view=history&to=913");
+    check(str_contains($b, '1 mensagem ') && str_contains($b, '+351913000000'), 'history filters by number');
+    [$c, $b] = $admin('GET', "$base/admin?view=history&from=2000-01-01&until=2000-01-02");
+    check(str_contains($b, '0 mensagens') && str_contains($b, 'Sem mensagens.'), 'history filters by dates');
 } finally {
     proc_terminate($srv);
     proc_terminate($sinkSrv);

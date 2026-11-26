@@ -70,6 +70,10 @@ function admin(string $base): void
         }
     }
     housekeeping();
+    if (($_GET['view'] ?? '') === 'history' && !$flash) {
+        page('Histórico · LG-smsBridge', history($self));
+        return;
+    }
     page('LG-smsBridge', dashboard($self, $flash));
 }
 
@@ -197,20 +201,121 @@ function dashboard(string $self, array $flash): string
         . '<input name="text" placeholder="Texto" value="Teste lg-smsbridge" required><button>Pôr na fila</button></form></section>';
 
     // Messages
-    $html .= '<section class="card"><h2>Últimas mensagens</h2><div class="tw"><table><tr><th>Criada</th><th>Para</th><th>Cliente</th>'
-        . '<th>Partes</th><th>Estado</th><th>Tent.</th><th>Erro</th><th></th></tr>';
-    $labels = ['queued' => 'na fila', 'leased' => 'no telemóvel', 'sent' => 'enviada', 'delivered' => 'entregue',
-        'undelivered' => 'não entregue', 'failed' => 'falhou', 'expired' => 'expirou'];
-    foreach (q('SELECT m.*, c.username FROM messages m LEFT JOIN clients c ON c.id = m.client_id
-                ORDER BY m.id DESC LIMIT 50')->fetchAll() as $m) {
-        $html .= '<tr><td>' . when((int) $m['created_at']) . '</td><td>' . h($m['to_number']) . '</td><td>'
-            . h($m['username']) . '</td><td>' . (int) $m['parts'] . '</td><td><span class="st ' . h($m['status']) . '">'
-            . h($labels[$m['status']] ?? $m['status']) . '</span></td><td>' . (int) $m['attempts'] . '</td><td class="errtxt">'
-            . str_replace('_', '_<wbr>', h($m['error'])) . '</td><td>'
+    $rows = q('SELECT m.*, c.username, d.name AS device FROM messages m LEFT JOIN clients c ON c.id = m.client_id
+               LEFT JOIN devices d ON d.id = m.device_id ORDER BY m.id DESC LIMIT 20')->fetchAll();
+    return $html . '<section class="card"><div class="head"><h2>Últimas mensagens</h2><a href="' . h($self)
+        . '?view=history">Ver histórico →</a></div>' . messages_table($self, $rows, false) . '</section>';
+}
+
+const STATUS_LABELS = ['queued' => 'na fila', 'leased' => 'no telemóvel', 'sent' => 'enviada', 'delivered' => 'entregue',
+    'undelivered' => 'não entregue', 'failed' => 'falhou', 'expired' => 'expirou'];
+
+function messages_table(string $self, array $rows, bool $full): string
+{
+    $showText = $full && config()['keep_text'];
+    $html = '<div class="tw"><table><tr><th>Criada</th><th>Para</th><th>Cliente</th>'
+        . ($full ? '<th class="opt">Telemóvel</th>' : '') . '<th class="opt">Partes</th><th>Estado</th><th class="opt">Tent.</th>'
+        . ($full ? '<th>Envio</th>' : '') . ($showText ? '<th>Texto</th>' : '')
+        . '<th>Erro</th><th></th></tr>';
+    if (!$rows) {
+        $html .= '<tr><td colspan="12" class="empty">Sem mensagens.</td></tr>';
+    }
+    foreach ($rows as $m) {
+        $at = fn(mixed $t) => $t === null ? '—' : date('d/m H:i', (int) $t);
+        $html .= '<tr><td class="nowrap" title="' . date('Y-m-d H:i:s', (int) $m['created_at']) . '">'
+            . ($full ? $at($m['created_at']) : when((int) $m['created_at'])) . '</td><td class="nowrap">'
+            . h($m['to_number']) . '</td><td>' . h($m['username']) . '</td>'
+            . ($full ? '<td class="opt">' . h($m['device'] ?? '—') . '</td>' : '')
+            . '<td class="opt">' . (int) $m['parts'] . '</td><td><span class="st ' . h($m['status']) . '">'
+            . h(STATUS_LABELS[$m['status']] ?? $m['status']) . '</span></td><td class="opt">' . (int) $m['attempts'] . '</td>'
+            . ($full ? '<td class="nowrap">' . $at($m['sent_at'])
+                . ($m['delivered_at'] !== null ? '<br><small>entregue ' . date('H:i', (int) $m['delivered_at']) . '</small>' : '')
+                . '</td>' : '')
+            . ($showText ? '<td>' . h($m['text'] ?? '') . '</td>' : '')
+            . '<td class="errtxt">' . str_replace('_', '_<wbr>', h($m['error'])) . '</td><td>'
             . (in_array($m['status'], ['queued', 'leased'], true) ? form($self, 'cancel', 'Cancelar', ['id' => $m['id']], 'link') : '')
             . '</td></tr>';
     }
-    return $html . '</table></div></section>';
+    return $html . '</table></div>';
+}
+
+/** Full message history with filters and pages. */
+function history(string $self): string
+{
+    $f = [
+        'status' => (string) ($_GET['status'] ?? ''),
+        'to' => trim((string) ($_GET['to'] ?? '')),
+        'client' => (int) ($_GET['client'] ?? 0),
+        'from' => (string) ($_GET['from'] ?? ''),
+        'until' => (string) ($_GET['until'] ?? ''),
+    ];
+    $where = [];
+    $params = [];
+    if (isset(STATUS_LABELS[$f['status']])) {
+        $where[] = 'm.status = ?';
+        $params[] = $f['status'];
+    }
+    if ($f['to'] !== '') {
+        $where[] = 'm.to_number LIKE ?';
+        $params[] = '%' . preg_replace('/[^0-9+]/', '', $f['to']) . '%';
+    }
+    if ($f['client'] > 0) {
+        $where[] = 'm.client_id = ?';
+        $params[] = $f['client'];
+    }
+    if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $f['from'])) {
+        $where[] = 'm.created_at >= ?';
+        $params[] = strtotime($f['from'] . ' 00:00:00');
+    }
+    if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $f['until'])) {
+        $where[] = 'm.created_at < ?';
+        $params[] = strtotime($f['until'] . ' 00:00:00 +1 day');
+    }
+    $sqlWhere = $where ? ' WHERE ' . implode(' AND ', $where) : '';
+    $total = (int) val('SELECT COUNT(*) FROM messages m' . $sqlWhere, $params);
+    $per = 50;
+    $pages = max(1, (int) ceil($total / $per));
+    $page = min(max(1, (int) ($_GET['page'] ?? 1)), $pages);
+    $rows = q('SELECT m.*, c.username, d.name AS device FROM messages m LEFT JOIN clients c ON c.id = m.client_id
+               LEFT JOIN devices d ON d.id = m.device_id' . $sqlWhere . ' ORDER BY m.id DESC LIMIT ' . $per
+        . ' OFFSET ' . (($page - 1) * $per), $params)->fetchAll();
+
+    $opt = fn(string $v, string $label, string $cur) => '<option value="' . h($v) . '"' . ($v === $cur ? ' selected' : '')
+        . '>' . h($label) . '</option>';
+    $status = $opt('', 'Todos os estados', $f['status']);
+    foreach (STATUS_LABELS as $k => $label) {
+        $status .= $opt($k, $label, $f['status']);
+    }
+    $clients = $opt('0', 'Todos os clientes', (string) $f['client']);
+    foreach (q('SELECT id, name FROM clients ORDER BY name')->fetchAll() as $c) {
+        $clients .= $opt((string) $c['id'], $c['name'], (string) $f['client']);
+    }
+
+    $html = '<header><h1>LG-smsBridge</h1><a href="' . h($self) . '">← Painel</a></header>'
+        . '<section class="card"><div class="head"><h2>Histórico</h2><a class="btn" href="'
+        . h($self . '?' . http_build_query(array_filter(['view' => 'history'] + $f + ['page' => $page],
+            fn($v) => $v !== '' && $v !== 0)))
+        . '" title="Recarregar a tabela com os mesmos filtros">↻ Atualizar</a></div><form method="get" action="' . h($self) . '" class="filters">'
+        . '<input type="hidden" name="view" value="history">'
+        . '<label>Estado<select name="status">' . $status . '</select></label>'
+        . '<label>Número<input name="to" value="' . h($f['to']) . '" placeholder="+351…"></label>'
+        . '<label>Cliente<select name="client">' . $clients . '</select></label>'
+        . '<label>De<input type="date" name="from" value="' . h($f['from']) . '"></label>'
+        . '<label>Até<input type="date" name="until" value="' . h($f['until']) . '"></label>'
+        . '<div class="fbtn"><button>Filtrar</button><a href="' . h($self) . '?view=history">Limpar</a></div></form>'
+        . '<p class="muted">' . $total . ' mensage' . ($total === 1 ? 'm' : 'ns')
+        . ($total > $per ? " · página $page de $pages" : '')
+        . (config()['keep_text'] ? '' : ' · o texto das mensagens não é guardado') . ' · guardadas '
+        . (int) config()['retention_days'] . ' dias</p>'
+        . messages_table($self, $rows, true);
+
+    if ($pages > 1) {
+        $q = array_filter(['view' => 'history'] + $f, fn($v) => $v !== '' && $v !== 0);
+        $link = fn(int $p, string $label) => '<a href="' . h($self . '?' . http_build_query($q + ['page' => $p])) . '">' . $label . '</a>';
+        $html .= '<nav class="pager">' . ($page > 1 ? $link($page - 1, '← Anteriores') : '<span></span>')
+            . ($page < $pages ? $link($page + 1, 'Seguintes →') : '<span></span>') . '</nav>';
+    }
+    return $html . '</section>';
 }
 
 function page(string $title, string $body): void
@@ -235,6 +340,6 @@ function page(string $title, string $body): void
         . '.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}.dot.on{background:var(--ok)}.dot.off{background:#c4c9d2}'
         . '.st{padding:2px 8px;border-radius:10px;font-size:12px;background:#eef0f3}.st.delivered,.st.sent{background:#e7f6ec;color:var(--ok)}'
         . '.st.failed,.st.expired,.st.undelivered{background:#fdecea;color:var(--err)}.st.leased{background:#e8eefc;color:var(--ac)}'
-        . '@media(max-width:700px){.stats{grid-template-columns:repeat(3,1fr)}th,td{padding:6px 4px}.card{padding:14px 12px}}'
+        . '.head{display:flex;justify-content:space-between;align-items:baseline}a.btn{padding:5px 12px;border:1px solid var(--ac);border-radius:6px;font-size:14px}a.btn:hover{background:#e8eefc}.head h2{margin-bottom:12px}a{color:var(--ac);text-decoration:none}.filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px 12px;align-items:end;margin-bottom:8px}.filters label{margin:0;font-size:13px;color:var(--mut)}.filters input,.filters select{width:100%;height:36px;box-sizing:border-box}.fbtn{height:36px}select{font:inherit;padding:7px 8px;border:1px solid var(--bd);border-radius:6px;background:#fff;color:var(--fg)}.fbtn{display:flex;gap:12px;align-items:center}.muted{color:var(--mut);font-size:13px;margin:4px 0 8px}.pager{display:flex;justify-content:space-between}td.empty{color:var(--mut);text-align:center;padding:16px}@media(max-width:700px){.opt{display:none}.stats{grid-template-columns:repeat(3,1fr)}th,td{padding:6px 4px}.card{padding:14px 12px}}'
         . '</style></head><body><main>' . $body . '</main></body></html>';
 }
