@@ -21,16 +21,15 @@ class SmsSender(private val context: Context) {
     companion object {
         val waits = ConcurrentHashMap<String, Wait>()
 
-        fun sentError(code: Int): String = when (code) {
-            SmsManager.RESULT_ERROR_GENERIC_FAILURE -> "generic failure"
-            SmsManager.RESULT_ERROR_NO_SERVICE -> "no service"
-            SmsManager.RESULT_ERROR_NULL_PDU -> "null PDU"
-            SmsManager.RESULT_ERROR_RADIO_OFF -> "radio off"
-            SmsManager.RESULT_ERROR_LIMIT_EXCEEDED -> "sending limit exceeded"
-            SmsManager.RESULT_ERROR_SHORT_CODE_NOT_ALLOWED -> "short code not allowed"
-            SmsManager.RESULT_ERROR_SHORT_CODE_NEVER_ALLOWED -> "short code never allowed"
-            else -> "error $code"
+        /** Android's RESULT_* constants by value, e.g. 4 → "RESULT_ERROR_NO_SERVICE". */
+        private val resultNames: Map<Int, String> by lazy {
+            SmsManager::class.java.fields
+                .filter { it.name.startsWith("RESULT_") && it.type == Int::class.javaPrimitiveType }
+                .groupBy({ it.getInt(null) }, { it.name })
+                .mapValues { (_, names) -> names.first { !it.startsWith("RESULT_RIL_") || names.size == 1 } }
         }
+
+        fun sentError(code: Int): String = resultNames[code]?.let { "$it ($code)" } ?: "error $code"
     }
 
     private val sms: SmsManager =
