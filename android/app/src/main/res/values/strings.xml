@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">lg-smsbridge</string>
+    <string name="channel_name">Gateway de SMS</string>
+
+    <string name="pair_intro">Este telemóvel envia as SMS que o servidor lg-smsbridge puser na fila, com o cartão SIM dele. Para o ligar, crie um código de emparelhamento na página de administração do servidor (Telemóveis → Emparelhar um telemóvel).</string>
+    <string name="server_hint">Endereço do servidor</string>
+    <string name="code_hint">Código de emparelhamento (XXXX-XXXX)</string>
+    <string name="name_hint">Nome deste telemóvel</string>
+    <string name="pair">Emparelhar</string>
+    <string name="pairing">A emparelhar…</string>
+    <string name="pair_failed">Não foi possível emparelhar: %1$s</string>
+    <string name="error_url">O endereço deve começar por https://</string>
+
+    <string name="paired_as">Ligado como «%1$s» a %2$s</string>
+    <string name="warn_http">Atenção: ligação sem HTTPS — use só em testes na rede local.</string>
+    <string name="start">Ligar o gateway</string>
+    <string name="stop">Desligar o gateway</string>
+    <string name="battery_intro">Para o Android não suspender o gateway, retire a otimização de bateria desta app.</string>
+    <string name="battery">Desativar otimização de bateria</string>
+    <string name="tips">Deixe o telemóvel ligado ao carregador e ao Wi-Fi. Se o telemóvel tiver dois cartões, as SMS saem pelo cartão escolhido para SMS nas definições do Android.</string>
+    <string name="unpair">Desemparelhar</string>
+    <string name="unpair_confirm">Desligar este telemóvel do servidor? Será preciso um novo código para o voltar a ligar.</string>
+    <string name="sms_denied">Sem a permissão de enviar SMS o gateway não pode funcionar.</string>
+
+    <string name="status_state">Estado: %1$s</string>
+    <string name="status_contact">Último contacto com o servidor: %1$s</string>
+    <string name="status_today">Hoje: %1$d enviadas, %2$d falhadas</string>
+    <string name="status_pending">Relatórios por enviar ao servidor: %1$d</string>
+    <string name="status_error">Último erro: %1$s</string>
+
+    <string name="state_starting">a arrancar</string>
+    <string name="state_waiting">à espera de mensagens</string>
+    <string name="state_sending">a enviar para %1$s</string>
+    <string name="state_error">erro do servidor</string>
+    <string name="state_offline">sem ligação ao servidor</string>
+    <string name="state_stopped">desligado</string>
+    <string name="sent_today">%1$d enviadas hoje</string>
+
+    <string name="error_sms">SMS não enviada (%1$s)</string>
+    <string name="error_server">servidor respondeu %1$d: %2$s</string>
+    <string name="error_network">%1$s</string>
+</resources>

@@ -1,0 +1,64 @@
+<?php
+// lg-smsbridge — front controller. The web server's document root is this folder.
+
+declare(strict_types=1);
+
+namespace SmsBridge;
+
+require dirname(__DIR__) . '/src/bootstrap.php';
+require dirname(__DIR__) . '/src/queue.php';
+require dirname(__DIR__) . '/src/api.php';
+require dirname(__DIR__) . '/src/admin.php';
+
+config();
+header('X-Content-Type-Options: nosniff');
+
+$base = rtrim(str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME'] ?? '/')), '/');
+$path = (string) parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
+if ($base !== '' && str_starts_with($path, $base)) {
+    $path = substr($path, strlen($base));
+}
+$path = '/' . trim($path, '/');
+$method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+
+try {
+    if ($path === '/admin') {
+        admin($base);
+    } elseif (in_array($path, ['/cgi-bin/sendsms', '/sendsms'], true)) {
+        ensure_schema();
+        kannel_sendsms();
+    } elseif ($path === '/api/v1/messages' && $method === 'POST') {
+        ensure_schema();
+        api_send();
+    } elseif (preg_match('#^/api/v1/messages/([0-9a-f]{32})$#', $path, $m) && $method === 'GET') {
+        api_status($m[1]);
+    } elseif ($path === '/device/v1/pair' && $method === 'POST') {
+        ensure_schema();
+        device_pair();
+    } elseif ($path === '/device/v1/next' && $method === 'POST') {
+        device_next();
+    } elseif (preg_match('#^/device/v1/messages/([0-9a-f]{32})/status$#', $path, $m) && $method === 'POST') {
+        device_status($m[1]);
+    } elseif ($path === '/') {
+        text_response(200, 'lg-smsbridge ' . VERSION);
+    } else {
+        text_response(404, 'Not found');
+    }
+} catch (\Throwable $e) {
+    error_log('lg-smsbridge: ' . $e);
+    if (!headers_sent()) {
+        text_response(500, 'Internal error');
+    }
+}
+
+// Status callbacks are called after the answer has gone out, so the phone is not kept waiting.
+if (function_exists('fastcgi_finish_request')) {
+    fastcgi_finish_request();
+}
+try {
+    if (str_starts_with($path, '/device/v1/') || $path === '/admin') {
+        run_callbacks(10);
+    }
+} catch (\Throwable $e) {
+    error_log('lg-smsbridge callbacks: ' . $e);
+}
