@@ -4,31 +4,113 @@ An SMS gateway that sends through an Android phone's own SIM card, with no
 third-party service in the path. Any client that talks to a Kannel-style HTTP gateway can use it.
 
 ```
-client ──HTTP (Kannel sendsms or JSON)──▶ server (PHP + MariaDB) ◀──polls── Android app ──SMS──▶ recipient
+client ──HTTP (Kannel sendsms or JSON)──▶ server (PHP + SQLite or MariaDB) ◀──polls── Android app ──SMS──▶ recipient
 ```
 
-- `server/` — PHP 8.1+ with MariaDB/MySQL (or SQLite for tests). Queue, client API, phone API, admin page.
+- `server/` — PHP 8.1+ with SQLite or MariaDB/MySQL. Queue, client API, phone API, admin page,
+  integration guide (`/docs`).
 - `android/` — the phone app (Kotlin, Android 8+).
 - `docs/protocol.md` — the three interfaces: Kannel, JSON and the phone's.
 
 ## Server on cPanel
 
+The server can have a host name of its own (A) or live in a folder of an existing site (B).
+Either way, only one small folder is reachable from the web; the code, the configuration
+and the database stay outside it.
+
+### A. On its own subdomain
+
 1. **Subdomain** (e.g. `sms.example.pt`) with AutoSSL. Upload the `server/` folder to
    `/home/ACCOUNT/lg-smsbridge/server` and point the subdomain's document root to
    `/home/ACCOUNT/lg-smsbridge/server/public`. Only `public/` is reachable from the web.
-2. **Database:** *MySQL Databases* → create a database and a user with all privileges on it.
+2. **Database** — see [Database](#database) below.
 3. **Configuration:** copy `server/config.example.php` to `server/config.php` and fill in
    the database. The secrets also go to the vault, never to git.
-4. **Cron** (*Cron Jobs*, every minute):
+4. **Cron** — see [Cron](#cron) below:
    `* * * * * php /home/ACCOUNT/lg-smsbridge/server/bin/cron.php`
-5. Open `https://sms.example.pt/admin` (the tables are created on first use). On this first
-   visit, **Generate the admin password**: the server creates it and shows it once; copy it
-   to the vault and click **I have copied the password**. Do this right after installing —
-   until then, whoever opens `/admin` first sets the password. Then:
-   - **Clients → Create client** (e.g. `myapp`). The password is shown once.
-     **Edit** sets its usage limits.
-   - **Phones → Pair a phone**. It shows a code valid for 15 minutes.
-   - **Send a test** once the phone is on.
+5. **First visit** — see [First visit](#first-visit) below.
+
+### B. In a folder of an existing site (e.g. `https://example.pt/lg-smsbridge/`)
+
+1. Upload the **contents** of `server/` (without `tests/`) to `/home/ACCOUNT/lg-smsbridge/`,
+   outside `public_html`, and create `/home/ACCOUNT/lg-smsbridge/var/` (permissions 700)
+   for the database.
+2. In the site, create `public_html/lg-smsbridge/` with only two files:
+   - `index.php`, which loads the code from outside the web root:
+     ```php
+     <?php
+     require '/home/ACCOUNT/lg-smsbridge/public/index.php';
+     ```
+   - `.htaccess`:
+     ```apache
+     # If a Python/Node app (Passenger) is mounted at the site root, turn it off here.
+     PassengerEnabled off
+     Options -Indexes
+     <IfModule mod_rewrite.c>
+         RewriteEngine On
+         RewriteBase /lg-smsbridge/
+         RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+         RewriteCond %{REQUEST_FILENAME} !-f
+         RewriteRule ^ index.php [L,QSA]
+     </IfModule>
+     ```
+     Drop the `PassengerEnabled` line if the site is plain PHP or static.
+3. **Configuration:** `/home/ACCOUNT/lg-smsbridge/config.php` (permissions 600), for example
+   with SQLite:
+   ```php
+   <?php
+   return [
+       'db' => ['dsn' => 'sqlite:/home/ACCOUNT/lg-smsbridge/var/smsbridge.sqlite'],
+       'timezone' => 'Europe/Lisbon',
+   ];
+   ```
+4. **Cron:** `* * * * * php /home/ACCOUNT/lg-smsbridge/bin/cron.php`
+5. **First visit** at `https://example.pt/lg-smsbridge/admin`. All addresses then live under
+   the folder: `…/lg-smsbridge/cgi-bin/sendsms`, `…/lg-smsbridge/api/v1/messages`,
+   `…/lg-smsbridge/docs`, and the phone pairs with `https://example.pt/lg-smsbridge`.
+
+### Database
+
+- **SQLite** (simplest; enough for a gateway of one or a few phones): a file in a folder
+  outside the web root that PHP can write to — `'dsn' => 'sqlite:/home/ACCOUNT/…/smsbridge.sqlite'`.
+  PHP needs the `pdo_sqlite` extension (standard on cPanel).
+- **MariaDB/MySQL:** *MySQL Databases* → create a database and a user with all privileges
+  on it — `'dsn' => 'mysql:host=localhost;dbname=…;charset=utf8mb4'`, with `user` and `password`.
+
+The tables are created, and later updated, on the first request: no shell is needed.
+
+### Cron
+
+`bin/cron.php` does the server's housekeeping. Run it **every minute** (*cPanel → Cron Jobs*):
+
+1. **Queue:** a message a phone took but did not report within 2 minutes goes back to the
+   queue (after 3 tries it fails); a message that waited longer than its client's message
+   lifetime becomes `expired`, and the client is told.
+2. **Status callbacks:** a callback or `dlr-url` that did not answer 2xx is tried again,
+   up to 10 times over a few hours.
+3. **Clean-up (privacy):** messages older than `retention_days` (default 30), expired
+   pairing codes and failed sign-ins older than 24 hours are deleted.
+
+Without the cron, 1 and 2 still run whenever a phone polls (every 5 seconds) or the admin
+page is opened, so a server with a phone online works almost the same. But while no phone
+is online, messages do not expire on time and failed callbacks are not retried; and the
+clean-up (3) **never** runs, so message records are kept for ever instead of
+`retention_days`.
+
+### First visit
+
+Open `/admin` (the tables are created on first use). On this first visit, **Generate the
+admin password**: the server creates it and shows it once; copy it to the vault and click
+**I have copied the password**. Do this right after installing — until then, whoever opens
+`/admin` first sets the password. Then:
+
+- **Clients → Create client** (e.g. `myapp`). The password is shown once.
+  **Edit** sets its usage limits.
+- **Phones → Pair a phone**. It shows a code valid for 15 minutes.
+- **Send a test** once the phone is on.
+
+The **Integration guide** (`/docs`) explains to developers of other applications how to send
+messages and get their results, with examples.
 
 ## Phone
 
@@ -36,7 +118,8 @@ client ──HTTP (Kannel sendsms or JSON)──▶ server (PHP + MariaDB) ◀�
    (needs `openjdk@17` and `android-commandlinetools` from Homebrew).
 2. Copy the APK to the phone and install it. Android asks you to allow installing
    from that source.
-3. Open the app. Enter the server address, the pairing code and a name, then tap
+3. Open the app. Enter the server address (with `https://`; an `http://` address that the
+   server redirects to `https://` is corrected by the app), the pairing code and a name, then tap
    **Pair** and **Start the gateway**. Allow SMS and notifications, and turn off
    battery optimization. The phone's name can be changed later in the app (**Save name**).
 4. Leave the phone on the charger and on Wi-Fi. On a dual-SIM phone, messages go out
