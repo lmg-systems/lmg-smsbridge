@@ -527,31 +527,31 @@ function dashboard(string $self, ?array $flash): string
         . '<div class="tip" id="smstip" role="tooltip"></div></div></section>' . sms_counter_js();
 
     // Clients
-    $html .= '<section class="card"><h2>Clients</h2><div class="tw"><table><tr><th>Name</th><th>Username</th>'
-        . '<th>Limits</th><th class="opt">Phones</th><th>Queued</th><th></th></tr>';
+    $html .= '<section class="card"><h2>Clients</h2><div class="tw"><table><tr><th class="edit"></th><th>Name</th><th>Username</th>'
+        . '<th>Limits</th><th class="opt">Phones</th><th>Queued</th></tr>';
     $stranded = stranded_clients();
     foreach (q('SELECT * FROM clients ORDER BY LOWER(name), id')->fetchAll() as $c) {
         $phones = $c['phones_restricted'] ? count(linked_ids('client_id', (int) $c['id'])) . ' only' : 'any';
         $queued = val("SELECT COUNT(*) FROM messages WHERE client_id = ? AND status = 'queued'", [$c['id']]);
-        $html .= '<tr><td>' . h($c['name']) . (!$c['active'] ? '<small class="sub">suspended</small>' : '')
+        $html .= '<tr><td class="edit"><a class="btn" href="' . h(client_url($self, $c)) . '">Edit</a></td><td>'
+            . h($c['name']) . (!$c['active'] ? '<small class="sub">suspended</small>' : '')
             . (isset($stranded[(int) $c['id']]) && $c['active'] ? '<small class="sub warn">no phone can send</small>' : '')
             . '</td><td><code>' . h($c['username']) . '</code></td><td class="lim">' . limits_summary($c, true)
-            . '</td><td class="opt lim">' . $phones . '</td><td>' . (int) $queued . '</td><td class="actions"><a class="btn" href="'
-            . h(client_url($self, $c)) . '">Edit</a>'
-            . form($self, 'client_toggle', $c['active'] ? 'Suspend' : 'Resume', ['id' => $c['id']], $c['active'] ? 'danger' : '') . '</td></tr>';
+            . '</td><td class="opt lim">' . $phones . '</td><td>' . (int) $queued . '</td></tr>';
     }
     $html .= '</table></div><form method="post" class="row">' . csrf_field() . '<input type="hidden" name="action" value="client_add">'
         . '<input name="name" placeholder="Name (e.g. My app)"><input name="username" placeholder="username" required>'
         . '<button>Create client</button></form></section>';
 
     // Phones
-    $html .= '<section class="card"><h2>Phones</h2><div class="tw"><table><tr><th>Name</th><th>Last contact</th>'
-        . '<th class="opt">Status</th><th class="opt">App</th><th>Limits</th><th class="opt">Serves</th><th>24 h</th><th></th></tr>';
+    $html .= '<section class="card"><h2>Phones</h2><div class="tw"><table><tr><th class="edit"></th><th>Name</th><th>Last contact</th>'
+        . '<th class="opt">Status</th><th class="opt">App</th><th>Limits</th><th class="opt">Serves</th><th>24 h</th></tr>';
     $poll = config()['poll_seconds'];
     foreach (q("SELECT * FROM devices ORDER BY LOWER(CASE WHEN alias <> '' THEN alias ELSE name END), id")->fetchAll() as $d) {
         $seen = $d['last_seen_at'];
         $online = $seen !== null && time() - (int) $seen < max(60, $poll * 6);
-        $html .= '<tr><td>' . h(device_label($d)) . ($d['alias'] !== '' ? '<small class="sub">' . h($d['name']) . '</small>' : '')
+        $html .= '<tr><td class="edit"><a class="btn" href="' . h(device_url($self, $d)) . '">Edit</a></td><td>'
+            . h(device_label($d)) . ($d['alias'] !== '' ? '<small class="sub">' . h($d['name']) . '</small>' : '')
             . (!$d['active'] ? '<small class="sub">suspended</small>' : '')
             . '</td><td class="nowrap"><span class="dot ' . ($online ? 'on' : 'off') . '"></span>' . when($seen)
             . '</td><td class="opt">' . h($d['info']) . '</td><td class="opt">' . h($d['app_version']) . '</td><td class="lim">'
@@ -559,9 +559,7 @@ function dashboard(string $self, ?array $flash): string
             . ($d['clients_restricted'] ? count(linked_ids('device_id', (int) $d['id'])) . ' clients only' : 'all clients')
             . ((int) $d['priority'] === 2 ? ' · backup after ' . duration((int) $d['backup_delay']) : '')
             . ((int) $d['weight'] !== 1 ? ' · weight ' . (int) $d['weight'] : '')
-            . '</td><td>' . usage('device_id', (int) $d['id'])['limit_day']
-            . '</td><td class="actions"><a class="btn" href="' . h(device_url($self, $d)) . '">Edit</a>'
-            . form($self, 'device_toggle', $d['active'] ? 'Suspend' : 'Resume', ['id' => $d['id']], $d['active'] ? 'danger' : '') . '</td></tr>';
+            . '</td><td>' . usage('device_id', (int) $d['id'])['limit_day'] . '</td></tr>';
     }
     $mode = distribution_mode();
     $html .= '</table></div><div class="row between">' . form($self, 'pair', 'Pair a phone')
@@ -650,13 +648,13 @@ function client_page(string $self, array $c, ?array $flash): string
                     . 'they wait in the queue until they expire.</b>' : '')),
         ])
         . '<section class="card"><h2>Access</h2><p class="muted">The client signs in with its username and password '
-        . '(Kannel <code>username</code>/<code>password</code>, or HTTP Basic on the JSON API).</p><div class="actions">'
+        . '(Kannel <code>username</code>/<code>password</code>, or HTTP Basic on the JSON API).</p><div class="actions split">'
         . form($self, 'client_reset', 'New password', ['id' => $c['id']])
         . form($self, 'client_toggle', $c['active'] ? 'Suspend' : 'Resume', ['id' => $c['id']], $c['active'] ? 'danger' : '') . '</div></section>'
         . '<section class="card"><h2>Delete client</h2><p class="muted">The client can no longer send. Its queued messages are '
         . 'cancelled; sent ones stay in the history until they are ' . (int) config()['retention_days'] . ' days old. '
         . 'This cannot be undone — to stop it for a while, use Suspend.</p>'
-        . '<form method="post" action="' . h($self) . '" data-confirm="' . h('Delete the client “' . $c['name']
+        . '<form method="post" action="' . h($self) . '" class="to-right" data-confirm="' . h('Delete the client “' . $c['name']
             . '” for good? This cannot be undone.') . '" data-confirm-ok="Delete client" data-confirm-class="danger">' . csrf_field()
         . '<input type="hidden" name="action" value="client_delete">'
         . '<input type="hidden" name="id" value="' . (int) $c['id'] . '"><button class="danger">Delete client</button></form></section>';
@@ -688,7 +686,7 @@ function device_page(string $self, array $d, ?array $flash): string
             . '<p class="muted">Distribution between phones is now <b>' . (distribution_mode() === 'balanced' ? 'balanced' : 'first come')
             . '</b> (changed on the dashboard, under Phones).</p>',
         ])
-        . '<section class="card"><h2>Suspend or remove</h2><div class="actions">'
+        . '<section class="card"><h2>Suspend or remove</h2><div class="actions split">'
         . form($self, 'device_toggle', $d['active'] ? 'Suspend' : 'Resume', ['id' => $d['id']], $d['active'] ? 'danger' : '')
         . form($self, 'device_delete', 'Remove', ['id' => $d['id']], 'danger')
         . '</div><p class="muted">A removed phone needs a new pairing code. If it pairs again, it gets its alias and limits back.</p></section>';
@@ -848,6 +846,8 @@ function page(string $title, string $body): void
         . 'padding:8px 0}label.opt-line{display:inline-flex;gap:6px;align-items:center;margin:0}label.opt-line input{height:auto}'
         . '.warn{color:var(--err)}small.sub.warn{color:var(--err)}.row.between{justify-content:space-between;align-items:center;margin-bottom:8px}'
         . '.inline-label{display:inline-flex;gap:8px;align-items:center;margin:0 8px 0 0}form.dist{display:inline-flex;align-items:center}'
+        . '.actions.split{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px}.actions.split>*{margin:0}'
+        . 'form.to-right{display:flex;justify-content:flex-end}th.edit,td.edit{width:1%;white-space:nowrap}'
         . '.hlinks{display:flex;gap:16px;align-items:center;flex-wrap:wrap}.narrow.wide{max-width:560px}'
         . '.secret{display:flex;gap:10px;align-items:center;flex-wrap:wrap;background:var(--bg);border:1px solid var(--bd);'
         . 'border-radius:8px;padding:12px 14px;margin:8px 0}.secret code{font-size:20px;letter-spacing:1px;word-break:break-all}'
