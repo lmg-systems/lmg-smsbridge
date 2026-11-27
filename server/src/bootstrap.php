@@ -24,6 +24,11 @@ function defaults(): array
         'keep_text' => false,          // keep the text after the final state
         'retention_days' => 30,        // then the message row is deleted
         'callback_timeout' => 5,
+        // Failed sign-ins: this many failures from one IP within lockout_window seconds
+        // lock that IP out of that kind of access for lockout_seconds (0 failures = off).
+        'lockout_failures' => 5,
+        'lockout_window' => 900,
+        'lockout_seconds' => 900,
     ];
 }
 
@@ -153,6 +158,10 @@ function migrations(): array
         "ALTER TABLE $t ADD COLUMN window_end VARCHAR(5) NOT NULL DEFAULT ''",
     ];
     return [
+        4 => [
+            'CREATE TABLE auth_failures (scope VARCHAR(16) NOT NULL, ip VARCHAR(45) NOT NULL, at INT NOT NULL)',
+            'CREATE INDEX idx_auth_failures ON auth_failures (scope, ip, at)',
+        ],
         3 => [
             "ALTER TABLE devices ADD COLUMN slug VARCHAR(100) NOT NULL DEFAULT ''",
             'CREATE INDEX idx_device_slug ON devices (slug)',
@@ -247,4 +256,60 @@ function sms_parts(string $text): int
 function iso(?int $t): ?string
 {
     return $t === null ? null : date('c', $t);
+}
+
+// --- Lockout after failed sign-ins ------------------------------------------------------------
+
+/** Kinds of access that are locked separately. */
+const LOCKOUT_SCOPES = ['admin' => 'Admin sign-in', 'client' => 'Client API', 'pair' => 'Phone pairing',
+    'device' => 'Phone token'];
+
+function client_ip(): string
+{
+    return substr((string) ($_SERVER['REMOTE_ADDR'] ?? ''), 0, 45);
+}
+
+/** Seconds that $ip is still locked out of $scope (0 = not locked). */
+function lockout_remaining(string $scope, ?string $ip = null): int
+{
+    $cfg = config();
+    $max = (int) $cfg['lockout_failures'];
+    if ($max <= 0) {
+        return 0;
+    }
+    $ip ??= client_ip();
+    $now = time();
+    $latest = val('SELECT MAX(at) FROM auth_failures WHERE scope = ? AND ip = ?', [$scope, $ip]);
+    if ($latest === null || (int) $latest <= $now - (int) $cfg['lockout_seconds']) {
+        return 0;
+    }
+    // Locked when the latest failure completed $max failures within the window.
+    $n = (int) val('SELECT COUNT(*) FROM auth_failures WHERE scope = ? AND ip = ? AND at > ?',
+        [$scope, $ip, (int) $latest - (int) $cfg['lockout_window']]);
+    return $n >= $max ? (int) $latest + (int) $cfg['lockout_seconds'] - $now : 0;
+}
+
+function record_failure(string $scope): void
+{
+    q('INSERT INTO auth_failures (scope, ip, at) VALUES (?, ?, ?)', [$scope, client_ip(), time()]);
+}
+
+function clear_failures(string $scope, ?string $ip = null): void
+{
+    q('DELETE FROM auth_failures WHERE scope = ? AND ip = ?', [$scope, $ip ?? client_ip()]);
+}
+
+/** IPs locked right now: [[scope, ip, failures, seconds left], …]. */
+function active_lockouts(): array
+{
+    $cfg = config();
+    $out = [];
+    foreach (q('SELECT scope, ip, COUNT(*) AS n FROM auth_failures WHERE at > ? GROUP BY scope, ip ORDER BY scope, ip',
+        [time() - (int) $cfg['lockout_window'] - (int) $cfg['lockout_seconds']])->fetchAll() as $r) {
+        $left = lockout_remaining($r['scope'], $r['ip']);
+        if ($left > 0) {
+            $out[] = [$r['scope'], $r['ip'], (int) $r['n'], $left];
+        }
+    }
+    return $out;
 }

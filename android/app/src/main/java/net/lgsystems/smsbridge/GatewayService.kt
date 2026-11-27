@@ -123,6 +123,13 @@ class GatewayService : Service() {
                     delay = 0
                 }
             } catch (e: ApiException) {
+                if (e.code == 403 || e.code == 429) {
+                    // Suspended by the administrator, or this address is locked out: wait, stay paired.
+                    prefs.lastError = getString(R.string.error_server, e.code, e.message ?: "")
+                    setState(getString(if (e.code == 403) R.string.state_suspended else R.string.state_locked))
+                    pause(if (e.retryAfter > 0) minOf(e.retryAfter, 900) else 60)
+                    continue
+                }
                 failures++
                 prefs.lastError = getString(R.string.error_server, e.code, e.message ?: "")
                 setState(getString(R.string.state_error))

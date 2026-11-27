@@ -48,11 +48,15 @@ Applications that support a Kannel or "generic HTTP SMS gateway" need the URL
 ## Limits and caveats
 
 - **Usage limits:** each client and each phone has its own limits, edited in the admin
-  page (messages per 1 hour / 1 day / 7 days / 30 days, minimum gap, sending window,
-  and for clients a message lifetime). Over a limit, messages stay queued. New phones
+  page (SMS per 1 hour / 1 day / 7 days / 30 days — counted in parts, so a 3-part
+  message counts as 3 — minimum gap, sending window, and for clients a message
+  lifetime). Over a limit, messages stay queued. New phones
   start at 200 a day with a 10-second gap (`daily_cap`, `min_interval_seconds`).
   Tariffs with free or unlimited SMS usually forbid automated sending: keep the
   volume low and check the SIM's terms.
+- **Lockout:** 5 failed sign-ins from one address in 15 minutes lock that address for
+  15 minutes (admin, client API, pairing and phone tokens counted separately). The
+  dashboard lists locked addresses with an **Unlock** button. See `docs/protocol.md` §4.
 - **Phone identity:** the app identifies the phone by its Android ID (Android does not
   give ordinary apps the IMEI). Pairing the same phone again keeps its alias and limits.
 - **Sender:** the recipient sees the SIM's number. The `from` parameter is only stored.

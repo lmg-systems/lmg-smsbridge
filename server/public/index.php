@@ -9,6 +9,7 @@ require dirname(__DIR__) . '/src/bootstrap.php';
 require dirname(__DIR__) . '/src/queue.php';
 require dirname(__DIR__) . '/src/api.php';
 require dirname(__DIR__) . '/src/admin.php';
+require dirname(__DIR__) . '/src/docs.php';
 
 config();
 header('X-Content-Type-Options: nosniff');
@@ -23,6 +24,20 @@ $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 
 try {
     ensure_schema();
+    // An IP locked out after failed sign-ins is refused before any credential is checked.
+    $scope = match (true) {
+        $path === '/cgi-bin/sendsms', $path === '/sendsms', str_starts_with($path, '/api/') => 'client',
+        $path === '/device/v1/pair' => 'pair',
+        str_starts_with($path, '/device/') => 'device',
+        default => null,
+    };
+    if ($scope !== null && ($wait = lockout_remaining($scope)) > 0) {
+        $msg = 'Too many failed attempts; try again in ' . (int) ceil($wait / 60) . ' min';
+        header("Retry-After: $wait");
+        $scope === 'client' && !str_starts_with($path, '/api/')
+            ? text_response(429, $msg) : json_response(429, ['error' => $msg, 'retry_after' => $wait]);
+        exit;
+    }
     if ($path === '/admin' || str_starts_with($path, '/admin/')) {
         admin($base, substr($path, strlen('/admin')));
     } elseif (in_array($path, ['/cgi-bin/sendsms', '/sendsms'], true)) {
@@ -42,6 +57,8 @@ try {
         device_next();
     } elseif (preg_match('#^/device/v1/messages/([0-9a-f]{32})/status$#', $path, $m) && $method === 'POST') {
         device_status($m[1]);
+    } elseif ($path === '/docs') {
+        docs_page($base);
     } elseif ($path === '/') {
         text_response(200, 'lg-smsbridge ' . VERSION);
     } else {

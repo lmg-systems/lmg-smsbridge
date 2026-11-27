@@ -111,13 +111,16 @@ before asking again; with a message, it sends it and asks again at once.
 
 | Limit | |
 |---|---|
-| messages in 1 hour, 1 day, 7 days, 30 days | rolling windows; 0 = no limit |
+| SMS in 1 hour, 1 day, 7 days, 30 days | rolling windows, counted in SMS parts; 0 = no limit |
 | minimum gap | seconds between two messages; 0 = none |
 | sending window | `HH:MM`–`HH:MM` in the server's time zone (may cross midnight); empty = any time |
 | message lifetime (clients only) | a message queued longer than this expires; 0 = never |
 
-Messages that count are those handed to a phone, sent or delivered (failures do not
-count). When a client is over a limit its messages stay queued, and other clients'
+What counts are the SMS parts of the messages handed to a phone, sent or delivered: a
+message split in 3 parts counts as 3, as the operator counts it (failures do not count).
+The parts are the server's estimate (GSM 7-bit: 160, or 153 per part; Unicode: 70, or 67
+per part). A message with more parts than a limit allows goes as soon as nothing else is
+counted in that window, so it is never stuck. When a client is over a limit its messages stay queued, and other clients'
 messages go first. When a phone is over a limit it gets no message and is told to ask
 again within 60 seconds, so that a raised limit takes effect soon. New phones start with
 `daily_cap` and `min_interval_seconds` from the configuration; new clients with
@@ -132,7 +135,29 @@ it fails. A phone that sent but could not report may therefore send a duplicate.
 Repeating a report is harmless. `sent`/`failed` close the lease; `delivered` and
 `undelivered` follow later, when the operator's delivery report reaches the phone.
 
-## 4. Privacy
+## 4. Access and lockout
+
+| Who | Credentials |
+|---|---|
+| administrator | one password (`admin_password_hash`), then a session cookie; forms carry a CSRF token |
+| clients | username and password (Kannel parameters, or HTTP Basic on the JSON API) |
+| phones | one-time pairing code, then a bearer token; only hashes are stored |
+
+**Lockout.** After `lockout_failures` failed sign-ins (default 5) from one IP address within
+`lockout_window` seconds (default 900), that address is refused for `lockout_seconds`
+(default 900) after the last failure, even with the right credentials. Each kind of access
+is counted and locked separately: admin sign-in, client API, phone pairing, phone token.
+Locked requests get HTTP **429** with `Retry-After` (plain text on the Kannel interface,
+JSON elsewhere). The admin page lists locked addresses and can unlock them.
+
+A **suspended** phone gets **403** `{"error": "phone suspended", "retry_after": 60}`: it keeps
+its pairing and asks again later; this does not count as a failed sign-in. Only an unknown
+token gets 401, after which the app forgets its pairing.
+
+Use HTTPS in production: passwords and tokens travel in every request. Prefer `POST` on
+the Kannel interface, so that the password does not appear in web server logs.
+
+## 5. Privacy
 
 The message text is erased as soon as the message reaches a final state (sent,
 failed, expired), unless `keep_text` is on. Message metadata is deleted after

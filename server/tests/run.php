@@ -176,6 +176,40 @@ try {
     check(($j['message']['id'] ?? '') === $held, 'limits lifted: the held message goes out');
     http('POST', "$base/device/v1/messages/$held/status", ['status' => 'sent'], $tok2);
 
+    // Limits count SMS parts.
+    q('UPDATE devices SET limit_day = 0 WHERE id = ?', [$d2]);
+    $used = usage('client_id', 1)['limit_hour'];
+    q('UPDATE clients SET limit_hour = ? WHERE id = 1', [$used + 2]);
+    $long = enqueue(1, '+351910000006', str_repeat('x', 400), '', '', '', 0);
+    $short = enqueue(1, '+351910000006', 'short', '', '', '', 0);
+    [, , $j] = http('POST', "$base/device/v1/next", [], $tok2);
+    check((int) val('SELECT parts FROM messages WHERE uid = ?', [$long]) === 3 && $j['message'] === null,
+        'a 3-part message does not fit in 2 free SMS: it waits');
+    check(val('SELECT status FROM messages WHERE uid = ?', [$short]) === 'queued',
+        'a later 1-SMS message of the same client does not overtake it (sending order kept)');
+    q('UPDATE clients SET limit_hour = ? WHERE id = 1', [$used + 3]);
+    [, , $j] = http('POST', "$base/device/v1/next", [], $tok2);
+    check(($j['message']['id'] ?? '') === $long, 'with 3 free SMS it goes');
+    http('POST', "$base/device/v1/messages/$long/status", ['status' => 'sent'], $tok2);
+    check(usage('client_id', 1)['limit_hour'] === $used + 3, 'usage counts it as 3 SMS');
+    [, , $j] = http('POST', "$base/device/v1/next", [], $tok2);
+    check($j['message'] === null, 'the short one now waits for its own room (the window is full)');
+    q('UPDATE clients SET limit_hour = 0 WHERE id = 1');
+    [, , $j] = http('POST', "$base/device/v1/next", [], $tok2);
+    check(($j['message']['id'] ?? '') === $short, '…and goes after the long one, in order');
+    http('POST', "$base/device/v1/messages/$short/status", ['status' => 'sent'], $tok2);
+    q('UPDATE clients SET limit_hour = 0 WHERE id = 1');
+    q("INSERT INTO clients (name, username, password_hash, limit_hour, created_at) VALUES ('Big', 'big', 'x', 2, ?)", [time()]);
+    $bigId = (int) db()->lastInsertId();
+    $big = enqueue($bigId, '+351910000005', str_repeat('y', 400), '', '', '', 0);
+    [, , $j] = http('POST', "$base/device/v1/next", [], $tok2);
+    check(($j['message']['id'] ?? '') === $big, 'a message bigger than the limit goes when the window is empty');
+    http('POST', "$base/device/v1/messages/$big/status", ['status' => 'sent'], $tok2);
+    $after = enqueue($bigId, '+351910000005', 'small', '', '', '', 0);
+    [, , $j] = http('POST', "$base/device/v1/next", [], $tok2);
+    check($j['message'] === null, '…and then the window is full');
+    q('DELETE FROM messages WHERE uid = ?', [$after]);
+
     q('UPDATE clients SET ttl_seconds = 60 WHERE id = 1');
     $old = enqueue(1, '+351910000008', 'old', '', '', '', 0);
     q('UPDATE messages SET created_at = ? WHERE uid = ?', [time() - 120, $old]);
@@ -187,6 +221,7 @@ try {
     q("UPDATE devices SET alias = 'Office phone', limit_hour = 7 WHERE id = ?", [$d2]);
     $code3 = new_pairing_code();
     [$c, , $j] = http('POST', "$base/device/v1/pair", ['code' => $code3, 'name' => 'Phone 2 again', 'device_key' => 'key-2']);
+    $tok2b = ['Authorization: Bearer ' . ($j['token'] ?? '')];
     check($c === 200 && (int) $j['device_id'] === $d2 && $j['alias'] === 'Office phone'
         && (int) val('SELECT limit_hour FROM devices WHERE id = ?', [$d2]) === 7, 'pairing again with the same key keeps alias and limits');
     [$c] = http('POST', "$base/device/v1/next", [], $tok2);
@@ -224,7 +259,7 @@ try {
     [$c, $b] = $admin('GET', "$base/admin");
     check(str_contains($b, 'View history'), 'dashboard links to the history');
     [$c, $b] = $admin('GET', "$base/admin/history");
-    check($c === 200 && str_contains($b, '<h2>History</h2>') && str_contains($b, '7 messages'), 'history lists all 7 messages');
+    check($c === 200 && str_contains($b, '<h2>History</h2>') && str_contains($b, val('SELECT COUNT(*) FROM messages') . ' messages'), 'history lists all messages');
     [$c, $b] = $admin('GET', "$base/admin/history?status=failed");
     check(str_contains($b, '1 message ') && str_contains($b, 'RESULT_<wbr>ERROR_<wbr>NO_<wbr>SERVICE'), 'history filters by status');
     [$c, $b] = $admin('GET', "$base/admin/history?to=913");
@@ -262,11 +297,69 @@ try {
     [$c] = $admin('GET', "$base/admin/phones/office-phone");
     check($c === 404, 'old phone slug gives 404 after the alias changed');
     [$c, $b] = $admin('GET', "$base/admin/history?client=myapp");
-    check(str_contains($b, '7 messages'), 'history filters by client username');
+    check(str_contains($b, val('SELECT COUNT(*) FROM messages WHERE client_id = 1') . ' messages')
+        && !str_contains($b, '+351910000005'), 'history filters by client username');
     [$c] = $admin('GET', "$base/admin/clients/nobody");
     check($c === 404, 'unknown client gives 404');
     [$c, $b] = $admin('GET', "$base/admin/history?from=2000-01-01&until=2000-01-02");
     check(str_contains($b, '0 messages') && str_contains($b, 'No messages.'), 'history filters by dates');
+
+    echo "Deleting a client and the integration guide\n";
+    $acme = (int) val("SELECT id FROM clients WHERE username = 'acme'");
+    $waiting = enqueue($acme, '+351910000007', 'waiting', '', '', '', 0);
+    [$c, $b] = $admin('GET', "$base/admin/clients/acme");
+    preg_match('/name="csrf" value="([0-9a-f]+)"/', $b, $mm);
+    check(str_contains($b, 'Delete client'), 'client page offers Delete');
+    $admin('POST', "$base/admin", ['csrf' => $mm[1] ?? '', 'action' => 'client_delete', 'id' => $acme]);
+    check(val("SELECT COUNT(*) FROM clients WHERE username = 'acme'") == 0
+        && val('SELECT status FROM messages WHERE uid = ?', [$waiting]) === 'failed', 'deleting a client cancels its queued messages');
+    [$c, $b] = $admin('GET', "$base/admin/history");
+    check(str_contains($b, 'deleted client'), 'history marks messages of deleted clients');
+    [$c, $b] = http('GET', "$base/docs");
+    check($c === 200 && str_contains($b, 'Integration guide') && str_contains($b, "http://127.0.0.1:$port/api/v1/messages")
+        && str_contains($b, 'copyText'), 'integration guide is public, with this server\'s address in the examples');
+
+    echo "Lockout after failed sign-ins\n";
+    q('UPDATE devices SET active = 0 WHERE id = ?', [$d2]);
+    $before = (int) val("SELECT COUNT(*) FROM auth_failures WHERE scope = 'device'");
+    [$c, , $j] = http('POST', "$base/device/v1/next", [], $tok2b);
+    check($c === 403 && $j['error'] === 'phone suspended'
+        && (int) val("SELECT COUNT(*) FROM auth_failures WHERE scope = 'device'") === $before,
+        'suspended phone gets 403 and it does not count as a failure');
+    q('UPDATE devices SET active = 1 WHERE id = ?', [$d2]);
+
+    for ($i = 0; $i < 5; $i++) {
+        http('GET', "$base/cgi-bin/sendsms?username=myapp&password=wrong&to=%2B351912345678&text=x");
+    }
+    [$c, $b, , $h] = http('GET', "$base/cgi-bin/sendsms?username=myapp&password=secret-1&to=%2B351912345678&text=x");
+    check($c === 429 && str_contains($b, 'Too many failed attempts') && str_contains($h, 'Retry-After:'),
+        '5 wrong client passwords lock the address, even for the right one (429)');
+    [$c] = http('POST', "$base/api/v1/messages", ['to' => '+351913000000', 'text' => 'x'], $auth);
+    check($c === 429, 'the lock covers the JSON API too');
+    [$c, , $j] = http('POST', "$base/device/v1/next", [], $tok2b);
+    check($c === 200, 'phones are locked separately (still served)');
+    [$c, $b] = $admin('GET', "$base/admin");
+    check(str_contains($b, 'Locked addresses') && str_contains($b, 'Client API'), 'dashboard lists the locked address');
+    preg_match('/name="csrf" value="([0-9a-f]+)"/', $b, $mm);
+    $admin('POST', "$base/admin", ['csrf' => $mm[1] ?? '', 'action' => 'unlock', 'scope' => 'client', 'ip' => '127.0.0.1']);
+    [$c] = http('GET', "$base/cgi-bin/sendsms?username=myapp&password=secret-1&to=%2B351912345678&text=x");
+    check($c === 202, 'Unlock in the dashboard lets the client in again');
+
+    $jar2 = "$dir/cookies2.txt";
+    $login = function (string $pw) use ($base, $jar2): array {
+        $ch = curl_init("$base/admin");
+        curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_COOKIEJAR => $jar2, CURLOPT_COOKIEFILE => $jar2,
+            CURLOPT_POSTFIELDS => http_build_query(['password' => $pw])]);
+        $body = (string) curl_exec($ch);
+        $code = curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        curl_close($ch);
+        return [$code, $body];
+    };
+    for ($i = 0; $i < 5; $i++) {
+        $login('wrong');
+    }
+    [$c, $b] = $login('admin-password-test');
+    check($c === 429 && str_contains($b, 'Too many failed attempts'), '5 wrong admin passwords lock the sign-in');
 } finally {
     proc_terminate($srv);
     proc_terminate($sinkSrv);

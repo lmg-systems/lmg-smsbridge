@@ -5,7 +5,8 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 
-class ApiException(val code: Int, message: String) : IOException(message)
+/** Error answer from the server; [retryAfter] is the wait it asked for, in seconds (0 = none). */
+class ApiException(val code: Int, message: String, val retryAfter: Int = 0) : IOException(message)
 
 /** The bridge server's device API (docs/protocol.md §3). */
 class Api(private val server: String, private val token: String = "") {
@@ -41,7 +42,7 @@ class Api(private val server: String, private val token: String = "") {
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
             val json = try { JSONObject(text) } catch (e: Exception) { JSONObject() }
-            if (code !in 200..299) throw ApiException(code, json.optString("error", "HTTP $code"))
+            if (code !in 200..299) throw ApiException(code, json.optString("error", "HTTP $code"), json.optInt("retry_after", 0))
             return json
         } finally {
             conn.disconnect()

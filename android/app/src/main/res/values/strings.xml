@@ -41,6 +41,8 @@
     <string name="state_error">server error</string>
     <string name="state_offline">no connection to the server</string>
     <string name="state_stopped">stopped</string>
+    <string name="state_suspended">suspended by the administrator</string>
+    <string name="state_locked">locked out after failed attempts</string>
     <string name="sent_today">%1$d sent today</string>
 
     <string name="error_sms">SMS not sent (%1$s)</string>

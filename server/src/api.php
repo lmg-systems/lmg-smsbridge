@@ -39,8 +39,10 @@ function check_client(string $user, string $pass): ?array
 {
     $c = row('SELECT * FROM clients WHERE username = ? AND active = 1', [$user]);
     if ($c !== null && password_verify($pass, $c['password_hash'])) {
+        clear_failures('client');
         return $c;
     }
+    record_failure('client');
     usleep(300000);
     return null;
 }
@@ -164,12 +166,26 @@ function api_status(string $uid): void
 
 // --- Phone -----------------------------------------------------------------------------
 
+/**
+ * The phone that sent the request, or null after answering 401 (unknown token, counted as a
+ * failed sign-in) or 403 (suspended: the phone keeps its pairing and asks again later).
+ */
 function device_auth(): ?array
 {
-    if (!preg_match('/^Bearer\s+(\S+)$/i', authorization(), $m)) {
+    $d = preg_match('/^Bearer\s+(\S+)$/i', authorization(), $m)
+        ? row('SELECT * FROM devices WHERE token_hash = ?', [token_hash($m[1])]) : null;
+    if ($d === null) {
+        record_failure('device');
+        json_response(401, ['error' => 'invalid device token']);
         return null;
     }
-    return row('SELECT * FROM devices WHERE token_hash = ? AND active = 1', [token_hash($m[1])]);
+    if (!$d['active']) {
+        q('UPDATE devices SET last_seen_at = ? WHERE id = ?', [time(), $d['id']]);
+        header('Retry-After: 60');
+        json_response(403, ['error' => 'phone suspended', 'retry_after' => 60]);
+        return null;
+    }
+    return $d;
 }
 
 /** Name shown for a phone: the administrator's alias, else the name the phone reports. */
@@ -188,10 +204,12 @@ function device_pair(): void
     $ok = $code !== '' && q('DELETE FROM pairing_codes WHERE code_hash = ? AND expires_at >= ?',
         [token_hash($code), time()])->rowCount() === 1;
     if (!$ok) {
+        record_failure('pair');
         usleep(500000);
         json_response(403, ['error' => 'invalid or expired pairing code']);
         return;
     }
+    clear_failures('pair');
     $token = bin2hex(random_bytes(32));
     $now = time();
     // The same phone paired again (same device key) keeps its record: alias, limits and history.
@@ -217,7 +235,6 @@ function device_hello(): void
 {
     $d = device_auth();
     if ($d === null) {
-        json_response(401, ['error' => 'invalid device token']);
         return;
     }
     $b = json_body();
@@ -237,7 +254,6 @@ function device_next(): void
 {
     $d = device_auth();
     if ($d === null) {
-        json_response(401, ['error' => 'invalid device token']);
         return;
     }
     $b = json_body();
@@ -252,7 +268,6 @@ function device_status(string $uid): void
 {
     $d = device_auth();
     if ($d === null) {
-        json_response(401, ['error' => 'invalid device token']);
         return;
     }
     $b = json_body();

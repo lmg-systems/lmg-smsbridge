@@ -48,17 +48,27 @@ function admin(string $base, string $sub = ''): void
 
     if (empty($_SESSION['admin'])) {
         $error = '';
-        if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+        ensure_schema();
+        $locked = lockout_remaining('admin');
+        if ($_SERVER['REQUEST_METHOD'] === 'POST' && $locked === 0) {
             $hash = config()['admin_password_hash'];
             if ($hash !== '' && password_verify((string) ($_POST['password'] ?? ''), $hash)) {
+                clear_failures('admin');
                 session_regenerate_id(true);
                 $_SESSION['admin'] = true;
                 $_SESSION['csrf'] = bin2hex(random_bytes(16));
                 header("Location: $self");
                 return;
             }
+            record_failure('admin');
             sleep(1);
             $error = $hash === '' ? 'admin_password_hash is not set in the configuration.' : 'Wrong password.';
+            $locked = lockout_remaining('admin');
+        }
+        if ($locked > 0) {
+            http_response_code(429);
+            header("Retry-After: $locked");
+            $error = 'Too many failed attempts from this address. Try again in ' . (int) ceil($locked / 60) . ' min.';
         }
         page('Sign in · LG-smsBridge', '<form method="post" class="card narrow"><h2>LG-smsBridge</h2>'
             . ($error ? '<p class="err">' . h($error) . '</p>' : '')
@@ -212,6 +222,16 @@ function admin_action(string $self, string $action): ?array
             $pass = bin2hex(random_bytes(16));
             q('UPDATE clients SET password_hash = ? WHERE id = ?', [password_hash($pass, PASSWORD_DEFAULT), $id]);
             return ['ok', 'New password: <code>' . h($pass) . '</code> — copy it now, it is not shown again.'];
+        case 'client_delete':
+            $c = row('SELECT * FROM clients WHERE id = ?', [$id]);
+            if ($c === null) {
+                return ['err', 'Client not found.', $self];
+            }
+            foreach (q("SELECT * FROM messages WHERE client_id = ? AND status IN ('queued', 'leased')", [$id])->fetchAll() as $m) {
+                set_status($m, 'failed', 'client deleted');
+            }
+            q('DELETE FROM clients WHERE id = ?', [$id]);
+            return ['ok', 'Client “' . h($c['name']) . '” deleted. Its sent messages stay in the history.', $self];
         case 'client_toggle':
             q('UPDATE clients SET active = 1 - active WHERE id = ?', [$id]);
             return null;
@@ -226,6 +246,12 @@ function admin_action(string $self, string $action): ?array
             }
             enqueue((int) $client['id'], $numbers[0], (string) $_POST['text'], 'admin', '', '', 0);
             return ['ok', 'Test message queued.'];
+        case 'unlock':
+            $scope = (string) ($_POST['scope'] ?? '');
+            if (isset(LOCKOUT_SCOPES[$scope])) {
+                clear_failures($scope, (string) ($_POST['ip'] ?? ''));
+            }
+            return ['ok', 'Address unlocked.'];
         case 'cancel':
             $m = row("SELECT * FROM messages WHERE id = ? AND status IN ('queued', 'leased')", [$id]);
             if ($m !== null) {
@@ -293,7 +319,7 @@ function limit_fields(array $r, string $col, bool $withTtl): string
     $used = usage($col, (int) $r['id']);
     $html = '<h3>Usage limits <small>0 = no limit</small></h3><div class="fields">';
     foreach (LIMIT_LABELS as $f => [$label]) {
-        $html .= '<label>Messages in ' . $label . '<input type="number" min="0" name="' . $f . '" value="'
+        $html .= '<label>SMS in ' . $label . '<input type="number" min="0" name="' . $f . '" value="'
             . (int) $r[$f] . '"><small>used now: ' . $used[$f] . '</small></label>';
     }
     $html .= '<label>Minimum gap (seconds)<input type="number" min="0" name="min_interval" value="'
@@ -305,12 +331,14 @@ function limit_fields(array $r, string $col, bool $withTtl): string
         $html .= '<label>Message lifetime (minutes)<input type="number" min="0" name="ttl_minutes" value="'
             . intdiv((int) $r['ttl_seconds'], 60) . '"><small>queued longer than this → expired; 0 = never</small></label>';
     }
-    return $html . '</div><p class="muted">When a limit is reached, messages stay queued until it allows them again.</p>';
+    return $html . '</div><p class="muted">Limits count SMS parts: a message split in 3 parts counts as 3. '
+        . 'When a limit is reached, messages stay queued until it allows them again.</p>';
 }
 
 function dashboard(string $self, ?array $flash): string
 {
-    $html = '<header><h1>LG-smsBridge</h1>' . form($self, 'logout', 'Sign out', [], 'link') . '</header>'
+    $html = '<header><h1>LG-smsBridge</h1><span class="hlinks"><a href="' . h(substr($self, 0, -strlen('/admin')) . '/docs')
+        . '">Integration guide</a>' . form($self, 'logout', 'Sign out', [], 'link') . '</span></header>'
         . flash_html($flash);
 
     $counts = [];
@@ -361,6 +389,20 @@ function dashboard(string $self, ?array $flash): string
     }
     $html .= '</table></div>' . form($self, 'pair', 'Pair a phone') . '</section>';
 
+    // Lockouts (only while there are any)
+    if ($locks = active_lockouts()) {
+        $html .= '<section class="card"><h2>Locked addresses</h2><p class="muted">Refused after '
+            . (int) config()['lockout_failures'] . ' failed sign-ins in ' . duration((int) config()['lockout_window'])
+            . '; each lock lasts ' . duration((int) config()['lockout_seconds']) . ' after the last failure.</p>'
+            . '<div class="tw"><table><tr><th>Access</th><th>Address</th><th>Failures</th><th>Unlocks in</th><th></th></tr>';
+        foreach ($locks as [$scope, $ip, $n, $left]) {
+            $html .= '<tr><td>' . h(LOCKOUT_SCOPES[$scope] ?? $scope) . '</td><td><code>' . h($ip) . '</code></td><td>' . $n
+                . '</td><td>' . (int) ceil($left / 60) . ' min</td><td class="actions">'
+                . form($self, 'unlock', 'Unlock', ['scope' => $scope, 'ip' => $ip]) . '</td></tr>';
+        }
+        $html .= '</table></div></section>';
+    }
+
     // Messages
     $rows = q('SELECT m.*, c.username, d.name AS device, d.alias AS device_alias FROM messages m
                LEFT JOIN clients c ON c.id = m.client_id LEFT JOIN devices d ON d.id = m.device_id
@@ -383,7 +425,13 @@ function client_page(string $self, array $c, ?array $flash): string
         . '<section class="card"><h2>Access</h2><p class="muted">The client signs in with its username and password '
         . '(Kannel <code>username</code>/<code>password</code>, or HTTP Basic on the JSON API).</p><div class="actions">'
         . form($self, 'client_reset', 'New password', ['id' => $c['id']])
-        . form($self, 'client_toggle', $c['active'] ? 'Suspend' : 'Resume', ['id' => $c['id']], $c['active'] ? 'danger' : '') . '</div></section>';
+        . form($self, 'client_toggle', $c['active'] ? 'Suspend' : 'Resume', ['id' => $c['id']], $c['active'] ? 'danger' : '') . '</div></section>'
+        . '<section class="card"><h2>Delete client</h2><p class="muted">The client can no longer send. Its queued messages are '
+        . 'cancelled; sent ones stay in the history until they are ' . (int) config()['retention_days'] . ' days old. '
+        . 'This cannot be undone — to stop it for a while, use Suspend.</p>'
+        . '<form method="post" action="' . h($self) . '" onsubmit="return confirm(\'Delete the client ' . h(addslashes($c['name']))
+        . ' for good?\')">' . csrf_field() . '<input type="hidden" name="action" value="client_delete">'
+        . '<input type="hidden" name="id" value="' . (int) $c['id'] . '"><button class="danger">Delete client</button></form></section>';
 }
 
 function device_page(string $self, array $d, ?array $flash): string
@@ -420,7 +468,7 @@ function messages_table(string $self, array $rows, bool $full): string
         $phone = ($m['device_alias'] ?? '') !== '' ? $m['device_alias'] : ($m['device'] ?? null);
         $html .= '<tr><td class="nowrap" title="' . date('Y-m-d H:i:s', (int) $m['created_at']) . '">'
             . ($full ? fmt_time($m['created_at']) : when($m['created_at'])) . '</td><td class="nowrap">'
-            . h($m['to_number']) . '</td><td>' . h($m['username']) . '</td>'
+            . h($m['to_number']) . '</td><td>' . ($m['username'] !== null ? h($m['username']) : '<i class="muted">deleted client</i>') . '</td>'
             . ($full ? '<td class="opt">' . h($phone ?? '—') . '</td>' : '')
             . '<td class="opt">' . (int) $m['parts'] . '</td><td><span class="st ' . h($m['status']) . '">'
             . h(STATUS_LABELS[$m['status']] ?? $m['status']) . '</span></td><td class="opt">' . (int) $m['attempts'] . '</td>'
@@ -529,13 +577,13 @@ function page(string $title, string $body): void
         . 'th{white-space:nowrap;color:var(--mut);font-weight:500}.tw{overflow-x:auto;margin-bottom:12px}td.nowrap{white-space:nowrap}'
         . 'td.errtxt{font-size:12px;color:var(--mut);min-width:14ch;overflow-wrap:anywhere}td.lim{font-size:13px;color:var(--mut)}'
         . 'td.empty{color:var(--mut);text-align:center;padding:16px}small.sub{display:block;font-size:12px;color:var(--mut)}'
-        . 'input,select{font:inherit;padding:7px 10px;border:1px solid var(--bd);border-radius:6px;min-width:0;background:#fff;color:var(--fg)}'
+        . 'input,select{box-sizing:border-box;height:36px;font:inherit;padding:7px 10px;border:1px solid var(--bd);border-radius:6px;min-width:0;background:#fff;color:var(--fg)}'
         . 'input:disabled{background:var(--bg);color:var(--mut)}label{display:grid;gap:4px;margin-bottom:12px;font-size:14px;align-content:start}'
         . 'label small{color:var(--mut);font-size:12px}'
-        . 'button{font:inherit;padding:7px 14px;border:0;border-radius:6px;background:var(--ac);color:#fff;cursor:pointer}'
-        . 'button.danger{background:var(--err)}button.go{background:var(--ok)}button.link{background:none;color:var(--ac);padding:0}form.inline{display:inline}'
-        . 'a.btn{display:inline-block;padding:5px 12px;border:1px solid var(--ac);border-radius:6px;font-size:14px}a.btn:hover{background:#e8eefc}'
-        . '.actions{white-space:normal}.actions>*{display:inline-block;margin:2px 6px 2px 0}.actions button,.actions a.btn{padding:4px 10px;font-size:13px}'
+        . 'button,a.btn{display:inline-block;box-sizing:border-box;height:36px;font:inherit;font-size:14px;line-height:20px;padding:7px 14px;border:1px solid transparent;border-radius:6px;background:var(--ac);color:#fff;cursor:pointer;vertical-align:middle;white-space:nowrap}'
+        . 'button.danger{background:var(--err)}button.go{background:var(--ok)}button.link{background:none;color:var(--ac);padding:0;border:0;height:auto}form.inline{display:inline}'
+        . 'a.btn{background:#fff;color:var(--ac);border-color:var(--ac)}a.btn:hover{background:#e8eefc}'
+        . '.actions{white-space:normal}.actions>*{display:inline-block;margin:2px 6px 2px 0}'
         . '.row{display:flex;gap:8px;flex-wrap:wrap}.row input{flex:1 1 10em}.row input.phone{flex:0 1 11em}.row input.grow{flex:1 1 14em}'
         . '.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:4px 14px}'
         . '.ok,.err{padding:10px 14px;border-radius:8px}.ok{background:#e7f6ec;color:var(--ok)}.err{background:#fdecea;color:var(--err)}'
@@ -550,6 +598,12 @@ function page(string $title, string $body): void
         . '.filters label{margin:0;font-size:13px;color:var(--mut)}.filters input,.filters select{width:100%;height:36px}'
         . '.fbtn{display:flex;gap:12px;align-items:center;height:36px}.muted{color:var(--mut);font-size:13px;margin:4px 0 8px}'
         . '.pager{display:flex;justify-content:space-between}'
-        . '@media(max-width:700px){.opt{display:none}.stats{grid-template-columns:repeat(3,1fr)}th,td{padding:6px 4px}.card{padding:14px 12px}}'
+        . '.hlinks{display:flex;gap:16px;align-items:center}'
+        . '.code{border:1px solid var(--bd);border-radius:8px;margin:8px 0 14px;overflow:hidden}'
+        . '.code-head{display:flex;justify-content:space-between;align-items:center;background:var(--bg);padding:4px 10px;font-size:12px;color:var(--mut)}'
+        . 'pre{margin:0;padding:12px;overflow-x:auto;font-size:13px;line-height:1.45}pre.flow{background:var(--bg);border-radius:8px}'
+        . 'button.copy{height:auto;padding:2px 10px;font-size:12px;line-height:16px;background:#fff;color:var(--ac);border-color:var(--bd)}button.copy.is-copied{color:var(--ok)}'
+        . '.toc ol{margin:6px 0 0;padding-left:20px;columns:2}h4{font-size:13px;margin:12px 0 4px}section p,section li{max-width:75ch}'
+        . '@media(max-width:700px){.toc ol{columns:1}.opt{display:none}.stats{grid-template-columns:repeat(3,1fr)}th,td{padding:6px 4px}.card{padding:14px 12px}}'
         . '</style></head><body><main>' . $body . '</main></body></html>';
 }

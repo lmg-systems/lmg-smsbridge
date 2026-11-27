@@ -49,20 +49,26 @@ const LIMIT_WINDOWS = ['limit_hour' => 3600, 'limit_day' => 86400, 'limit_week' 
 /** Messages that count towards a limit: handed to a phone, sent or delivered (failures do not count). */
 const COUNTED_STATES = "('leased', 'sent', 'delivered', 'undelivered')";
 
-/** Messages counted in each window for a client ($col = client_id) or a phone ($col = device_id). */
+/**
+ * SMS used in each window by a client ($col = client_id) or a phone ($col = device_id).
+ * Limits count SMS parts: a message split in 3 parts counts as 3, as the operator counts it.
+ */
 function usage(string $col, int $id): array
 {
     $now = time();
     $out = [];
     foreach (LIMIT_WINDOWS as $field => $secs) {
-        $out[$field] = (int) val("SELECT COUNT(*) FROM messages WHERE $col = ? AND taken_at > ? AND status IN "
+        $out[$field] = (int) val("SELECT COALESCE(SUM(parts), 0) FROM messages WHERE $col = ? AND taken_at > ? AND status IN "
             . COUNTED_STATES, [$id, $now - $secs]);
     }
     return $out;
 }
 
-/** Seconds until a client or phone may take another message (0 = now). */
-function limit_wait(string $col, array $who, ?int $lastTaken, int $now): int
+/**
+ * Seconds until a client or phone may take a message of $parts SMS (0 = now).
+ * A message larger than a limit goes when nothing else is counted in that window, so it is never stuck.
+ */
+function limit_wait(string $col, array $who, ?int $lastTaken, int $now, int $parts = 1): int
 {
     $wait = 0;
     $interval = (int) $who['min_interval'];
@@ -74,14 +80,19 @@ function limit_wait(string $col, array $who, ?int $lastTaken, int $now): int
         if ($limit <= 0) {
             continue;
         }
-        $cut = $now - $secs;
-        $n = (int) val("SELECT COUNT(*) FROM messages WHERE $col = ? AND taken_at > ? AND status IN " . COUNTED_STATES,
-            [$who['id'], $cut]);
-        if ($n >= $limit) {
-            // The window frees a place when the oldest message that keeps it full leaves it.
-            $oldest = (int) val("SELECT taken_at FROM messages WHERE $col = ? AND taken_at > ? AND status IN "
-                . COUNTED_STATES . ' ORDER BY taken_at LIMIT 1 OFFSET ' . ($n - $limit), [$who['id'], $cut]);
-            $wait = max($wait, $oldest + $secs - $now + 1);
+        $rows = q("SELECT taken_at, parts FROM messages WHERE $col = ? AND taken_at > ? AND status IN " . COUNTED_STATES
+            . ' ORDER BY taken_at', [$who['id'], $now - $secs])->fetchAll();
+        $used = array_sum(array_map(fn($r) => (int) $r['parts'], $rows));
+        if ($used === 0 || $used + $parts <= $limit) {
+            continue;
+        }
+        // Wait until enough of the oldest messages leave the window for this one to fit.
+        foreach ($rows as $r) {
+            $used -= (int) $r['parts'];
+            if ($used === 0 || $used + $parts <= $limit) {
+                $wait = max($wait, (int) $r['taken_at'] + $secs - $now + 1);
+                break;
+            }
         }
     }
     return max(0, $wait, window_wait((string) $who['window_start'], (string) $who['window_end'], $now));
@@ -121,26 +132,37 @@ function lease_next(array $device): array
         return [null, min($wait, 60)];
     }
 
-    $eligible = [];
+    $clients = [];
     $soonest = null;
     foreach (q("SELECT * FROM clients WHERE active = 1 AND id IN (SELECT client_id FROM messages WHERE status = 'queued')")
                  ->fetchAll() as $c) {
         $w = limit_wait('client_id', $c, $c['last_taken_at'] === null ? null : (int) $c['last_taken_at'], $now);
         if ($w === 0) {
-            $eligible[] = (int) $c['id'];
+            $clients[(int) $c['id']] = $c;
         } else {
             $soonest = $soonest === null ? $w : min($soonest, $w);
         }
     }
-    if (!$eligible) {
-        return [null, min($soonest ?? $cfg['poll_seconds'], $cfg['poll_seconds'])];
-    }
 
-    $in = implode(',', $eligible);
-    for ($try = 0; $try < 5; $try++) {
-        $m = row("SELECT * FROM messages WHERE status = 'queued' AND client_id IN ($in) ORDER BY id LIMIT 1");
+    // Oldest message first; each client's messages go in order. A message that does not fit its
+    // client's limits holds back that client; one that does not fit the phone's limits makes the phone wait.
+    while ($clients) {
+        $m = row("SELECT * FROM messages WHERE status = 'queued' AND client_id IN (" . implode(',', array_keys($clients))
+            . ') ORDER BY id LIMIT 1');
         if ($m === null) {
-            return [null, $cfg['poll_seconds']];
+            break;
+        }
+        $parts = (int) $m['parts'];
+        $c = $clients[(int) $m['client_id']];
+        $w = limit_wait('client_id', $c, $c['last_taken_at'] === null ? null : (int) $c['last_taken_at'], $now, $parts);
+        if ($w > 0) {
+            unset($clients[(int) $m['client_id']]);
+            $soonest = $soonest === null ? $w : min($soonest, $w);
+            continue;
+        }
+        $w = limit_wait('device_id', $device, $device['last_lease_at'] === null ? null : (int) $device['last_lease_at'], $now, $parts);
+        if ($w > 0) {
+            return [null, min($w, 60)];
         }
         $taken = q("UPDATE messages SET status = 'leased', device_id = ?, lease_until = ?, taken_at = ?,
                     attempts = attempts + 1 WHERE id = ? AND status = 'queued'",
@@ -151,7 +173,7 @@ function lease_next(array $device): array
             return [['id' => $m['uid'], 'to' => $m['to_number'], 'text' => $m['text']], 0];
         }
     }
-    return [null, 1];
+    return [null, min($soonest ?? $cfg['poll_seconds'], $cfg['poll_seconds'])];
 }
 
 /** A phone reports what happened to a message it took. Returns an error text or null. */
@@ -297,4 +319,5 @@ function purge(): void
     q('DELETE FROM callbacks WHERE message_id IN (SELECT id FROM messages WHERE created_at < ?)', [$cutoff]);
     q('DELETE FROM messages WHERE created_at < ?', [$cutoff]);
     q('DELETE FROM pairing_codes WHERE expires_at < ?', [time()]);
+    q('DELETE FROM auth_failures WHERE at < ?', [time() - 86400]);
 }

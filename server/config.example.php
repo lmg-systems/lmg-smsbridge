@@ -21,6 +21,11 @@ return [
     // 'poll_seconds' => 5,
     // 'lease_seconds' => 120,
     // 'max_attempts' => 3,
+    // Lockout after failed sign-ins (admin, clients, pairing codes, phone tokens):
+    // this many failures from one IP within the window lock that IP for lockout_seconds.
+    // 'lockout_failures' => 5,     // 0 = off
+    // 'lockout_window' => 900,
+    // 'lockout_seconds' => 900,
     // 'keep_text' => false,
     // 'retention_days' => 30,
 ];
