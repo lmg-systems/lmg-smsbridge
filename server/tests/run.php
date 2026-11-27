@@ -354,7 +354,8 @@ try {
     [$c, $b] = $other('GET', "$base/admin");
     check(str_contains($b, 'Admin password'), 'a second browser signs in');
     [$c, $b] = $admin('GET', "$base/admin/password");
-    check(str_contains($b, 'Generate a new password') && str_contains($b, 'confirm('), 'password page asks before generating');
+    check(str_contains($b, 'Generate a new password') && str_contains($b, 'data-confirm=') && str_contains($b, '<h2 id="confirmdlg-t">LG-smsBridge</h2>'),
+        'password page asks first, in the page\'s own LG-smsBridge dialog');
     $admin('POST', "$base/admin", ['csrf' => $csrfOf($b), 'action' => 'pw_generate']);
     [$c, $b] = $admin('GET', "$base/admin/password");
     $newPw = $pwOf($b);

@@ -162,7 +162,7 @@ class MainActivity : Activity() {
         root.addView(text(getString(R.string.tips)).apply { setPadding(0, dp(16), 0, 0); alpha = 0.7f })
         root.addView(text(getString(R.string.device_key, prefs.deviceKey)).apply { alpha = 0.5f; textSize = 12f })
         button(getString(R.string.unpair)) {
-            AlertDialog.Builder(this)
+            AlertDialog.Builder(this).setTitle(R.string.app_name)
                 .setMessage(R.string.unpair_confirm)
                 .setPositiveButton(R.string.unpair) { _, _ ->
                     GatewayService.stop(this)
@@ -207,7 +207,7 @@ class MainActivity : Activity() {
             GatewayService.start(this)
             handler.postDelayed({ render() }, 300)
         } else {
-            AlertDialog.Builder(this).setMessage(R.string.sms_denied).setPositiveButton(android.R.string.ok, null).show()
+            AlertDialog.Builder(this).setTitle(R.string.app_name).setMessage(R.string.sms_denied).setPositiveButton(android.R.string.ok, null).show()
         }
     }
 
