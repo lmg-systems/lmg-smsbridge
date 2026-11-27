@@ -46,23 +46,29 @@ function admin(string $base, string $sub = ''): void
     header('Cache-Control: no-store');
     $self = $base . '/admin';
 
+    ensure_schema();
+    $_SESSION['csrf'] ??= bin2hex(random_bytes(16));
+    // A password change elsewhere signs this session out.
+    if (!empty($_SESSION['admin']) && ($_SESSION['epoch'] ?? -1) !== admin_epoch()) {
+        $_SESSION['admin'] = false;
+    }
+
     if (empty($_SESSION['admin'])) {
+        if (admin_hash() === '') {
+            setup($self);
+            return;
+        }
         $error = '';
-        ensure_schema();
         $locked = lockout_remaining('admin');
         if ($_SERVER['REQUEST_METHOD'] === 'POST' && $locked === 0) {
-            $hash = config()['admin_password_hash'];
-            if ($hash !== '' && password_verify((string) ($_POST['password'] ?? ''), $hash)) {
+            if (password_verify((string) ($_POST['password'] ?? ''), admin_hash())) {
                 clear_failures('admin');
-                session_regenerate_id(true);
-                $_SESSION['admin'] = true;
-                $_SESSION['csrf'] = bin2hex(random_bytes(16));
-                header("Location: $self");
+                sign_in($self);
                 return;
             }
             record_failure('admin');
             sleep(1);
-            $error = $hash === '' ? 'admin_password_hash is not set in the configuration.' : 'Wrong password.';
+            $error = 'Wrong password.';
             $locked = lockout_remaining('admin');
         }
         if ($locked > 0) {
@@ -77,7 +83,6 @@ function admin(string $base, string $sub = ''): void
         return;
     }
 
-    ensure_schema();
     if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (!hash_equals($_SESSION['csrf'] ?? '', (string) ($_POST['csrf'] ?? ''))) {
             http_response_code(400);
@@ -102,6 +107,8 @@ function admin(string $base, string $sub = ''): void
     $key = rawurldecode($parts[1] ?? '');
     if ($sub === '' || $sub === '/') {
         page('LG-smsBridge', dashboard($self, $flash));
+    } elseif ($parts[0] === 'password' && count($parts) === 1) {
+        page('Admin password · LG-smsBridge', password_page($self, $flash));
     } elseif ($parts[0] === 'history' && count($parts) === 1) {
         page('History · LG-smsBridge', history($self, $flash));
     } elseif ($parts[0] === 'clients' && count($parts) === 2 && ($c = row('SELECT * FROM clients WHERE username = ?', [$key]))) {
@@ -124,6 +131,83 @@ function client_url(string $self, array $c): string
 function device_url(string $self, array $d): string
 {
     return $self . '/phones/' . rawurlencode($d['slug']);
+}
+
+function sign_in(string $self): void
+{
+    session_regenerate_id(true);
+    $_SESSION['admin'] = true;
+    $_SESSION['epoch'] = admin_epoch();
+    $_SESSION['csrf'] = bin2hex(random_bytes(16));
+    header("Location: $self");
+}
+
+/** A generated password waiting for "I have copied the password" (valid 15 minutes). */
+function pending_password(): ?string
+{
+    $p = $_SESSION['pending_pw'] ?? null;
+    return is_array($p) && time() - (int) $p[1] < 900 ? (string) $p[0] : null;
+}
+
+/** Shows a generated password once, with Copy, and the buttons that confirm or cancel it. */
+function password_reveal(string $self, string $password, string $confirm, string $cancel, string $what): string
+{
+    return '<p>' . $what . '</p><div class="secret"><code id="newpw">' . h($password) . '</code>'
+        . '<button type="button" class="plain" onclick="copyText(document.getElementById(\'newpw\').textContent,this)">Copy</button></div>'
+        . '<p class="muted">It is shown only now and is not stored in readable form. Keep it in your password manager. '
+        . 'It becomes the admin password only when you confirm below.</p><div class="actions">'
+        . '<form method="post" action="' . h($self) . '" class="inline">' . csrf_field()
+        . '<input type="hidden" name="action" value="' . h($confirm) . '"><button class="go">I have copied the password</button></form>'
+        . '<form method="post" action="' . h($self) . '" class="inline">' . csrf_field()
+        . '<input type="hidden" name="action" value="' . h($cancel) . '"><button class="plain">Cancel</button></form></div>';
+}
+
+/** First visit after installation: the server generates the only admin password. */
+function setup(string $self): void
+{
+    if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+        if (!hash_equals($_SESSION['csrf'], (string) ($_POST['csrf'] ?? ''))) {
+            http_response_code(400);
+            exit('Invalid request.');
+        }
+        $action = (string) ($_POST['action'] ?? '');
+        if ($action === 'setup_generate') {
+            $_SESSION['pending_pw'] = [generate_admin_password(), time()];
+        } elseif ($action === 'setup_cancel') {
+            unset($_SESSION['pending_pw']);
+        } elseif ($action === 'setup_confirm' && ($pw = pending_password()) !== null && admin_hash() === '') {
+            store_admin_password($pw);
+            unset($_SESSION['pending_pw']);
+            sign_in($self);
+            return;
+        }
+        header("Location: $self");
+        return;
+    }
+    $pw = pending_password();
+    $body = '<section class="card narrow wide"><h2>Welcome to LG-smsBridge</h2>' . ($pw === null
+        ? '<p>This server has no admin password yet. The server generates it: there is one password and no username.</p>'
+          . '<form method="post" action="' . h($self) . '">' . csrf_field()
+          . '<input type="hidden" name="action" value="setup_generate"><button class="go">Generate the admin password</button></form>'
+        : password_reveal($self, $pw, 'setup_confirm', 'setup_cancel', 'Your admin password:'))
+        . '</section>';
+    page('Set up · LG-smsBridge', $body);
+}
+
+function password_page(string $self, ?array $flash): string
+{
+    $pw = pending_password();
+    return '<header><h1>LG-smsBridge</h1><a href="' . h($self) . '">← Dashboard</a></header>' . flash_html($flash)
+        . '<section class="card"><h2>Admin password</h2>' . ($pw === null
+            ? '<p>There is one admin password, generated by the server. You can replace it with a new one: the server '
+              . 'generates it and shows it once; the current password stays in use until you confirm that you have '
+              . 'copied the new one. Then every other signed-in browser is signed out.</p>'
+              . '<form method="post" action="' . h($self) . '" onsubmit="return confirm(\'Generate a new admin password? '
+              . 'The current one stays in use until you confirm the new one.\')">' . csrf_field()
+              . '<input type="hidden" name="action" value="pw_generate"><input type="hidden" name="back" value="'
+              . h("$self/password") . '"><button>Generate a new password</button></form>'
+            : password_reveal($self, $pw, 'pw_confirm', 'pw_cancel', 'Your new admin password:'))
+        . '</section>';
 }
 
 /** Reads and checks the limit fields of a form. Returns [values, error]. */
@@ -246,6 +330,20 @@ function admin_action(string $self, string $action): ?array
             }
             enqueue((int) $client['id'], $numbers[0], (string) $_POST['text'], 'admin', '', '', 0);
             return ['ok', 'Test message queued.'];
+        case 'pw_generate':
+            $_SESSION['pending_pw'] = [generate_admin_password(), time()];
+            return ['ok', 'A new password was generated. It is not in use yet.', $self . '/password'];
+        case 'pw_confirm':
+            $pending = pending_password();
+            if ($pending === null) {
+                return ['err', 'The new password expired before it was confirmed. Generate another one.', $self . '/password'];
+            }
+            $_SESSION['epoch'] = store_admin_password($pending);
+            unset($_SESSION['pending_pw']);
+            return ['ok', 'The new password is now in use. Other signed-in browsers were signed out.', $self];
+        case 'pw_cancel':
+            unset($_SESSION['pending_pw']);
+            return ['ok', 'Cancelled. The current password is still in use.', $self . '/password'];
         case 'unlock':
             $scope = (string) ($_POST['scope'] ?? '');
             if (isset(LOCKOUT_SCOPES[$scope])) {
@@ -338,7 +436,8 @@ function limit_fields(array $r, string $col, bool $withTtl): string
 function dashboard(string $self, ?array $flash): string
 {
     $html = '<header><h1>LG-smsBridge</h1><span class="hlinks"><a href="' . h(substr($self, 0, -strlen('/admin')) . '/docs')
-        . '">Integration guide</a>' . form($self, 'logout', 'Sign out', [], 'link') . '</span></header>'
+        . '">Integration guide</a><a href="' . h("$self/password") . '">Admin password</a>'
+        . form($self, 'logout', 'Sign out', [], 'link') . '</span></header>'
         . flash_html($flash);
 
     $counts = [];
@@ -355,7 +454,10 @@ function dashboard(string $self, ?array $flash): string
     // Test
     $html .= '<section class="card"><h2>Send a test</h2><form method="post" class="row">' . csrf_field()
         . '<input type="hidden" name="action" value="test"><input class="phone" name="to" type="tel" placeholder="+1…" required>'
-        . '<input class="grow" name="text" placeholder="Text" value="LG-smsBridge test" required><button class="go">Queue</button></form></section>';
+        . '<input class="grow" id="testtext" name="text" placeholder="Text" value="LG-smsBridge test" required '
+        . 'maxlength="' . (int) config()['max_text_length'] . '"><button class="go">Queue</button></form>'
+        . '<div class="smsinfo" tabindex="0" aria-describedby="smstip"><span id="smscount"></span>'
+        . '<div class="tip" id="smstip" role="tooltip"></div></div></section>' . sms_counter_js();
 
     // Clients
     $html .= '<section class="card"><h2>Clients</h2><div class="tw"><table><tr><th>Name</th><th>Username</th>'
@@ -408,6 +510,28 @@ function dashboard(string $self, ?array $flash): string
                LEFT JOIN clients c ON c.id = m.client_id LEFT JOIN devices d ON d.id = m.device_id
                ORDER BY m.id DESC LIMIT 20')->fetchAll();
     return $html . '<section class="card"><div class="head"><h2>Latest messages</h2><a href="' . h("$self/history") . '">View history →</a></div>' . messages_table($self, $rows, false) . '</section>';
+}
+
+/** Live SMS counter for the test text: same splitting as sms_split() on the server. */
+function sms_counter_js(): string
+{
+    $flags = JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP;
+    return '<script>(function(){var BASIC=' . json_encode(GSM_BASIC, $flags) . ',EXT=' . json_encode(GSM_EXT, $flags) . ';'
+        . 'function split(t){var ch=Array.from(t),bad=[];ch.forEach(function(c){if(BASIC.indexOf(c)<0&&EXT.indexOf(c)<0&&bad.indexOf(c)<0)bad.push(c)});'
+        . 'var gsm=!bad.length,cost=gsm?function(c){return EXT.indexOf(c)>=0?2:1}:function(c){return c.codePointAt(0)>0xFFFF?2:1},'
+        . 'single=gsm?160:70,per=gsm?153:67,units=0,segs=[];ch.forEach(function(c){units+=cost(c)});'
+        . 'if(units<=single){if(t)segs=[t]}else{var cur="",u=0;ch.forEach(function(c){var k=cost(c);if(u+k>per){segs.push(cur);cur="";u=0}cur+=c;u+=k});segs.push(cur)}'
+        . 'return{gsm:gsm,bad:bad,units:units,segs:segs,single:single,per:per,cost:cost}}'
+        . 'var input=document.getElementById("testtext"),count=document.getElementById("smscount"),tip=document.getElementById("smstip");'
+        . 'function el(tag,cls,text){var e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e}'
+        . 'function update(){var r=split(input.value),n=Math.max(1,r.segs.length),cap=r.segs.length>1?n*r.per:r.single;'
+        . 'count.textContent=Array.from(input.value).length+" characters · "+(r.gsm?"GSM":"Unicode")+" · "+n+" SMS · "+Math.max(0,cap-r.units)+" left"+(r.segs.length>1?" before another SMS":"");'
+        . 'tip.textContent="";tip.appendChild(el("b",null,n===1?"Sent as 1 SMS":"Split into "+n+" SMS"));'
+        . 'tip.appendChild(el("div","tipnote",r.gsm?"GSM alphabet: 160 characters in one SMS, 153 per part when split.":'
+        . '"Unicode because of: "+r.bad.slice(0,8).join(" ")+(r.bad.length>8?" …":"")+" — 70 characters in one SMS, 67 per part."));'
+        . 'r.segs.forEach(function(sg,i){var u=0;Array.from(sg).forEach(function(c){u+=r.cost(c)});var d=el("div","seg");'
+        . 'd.appendChild(el("span","seghead","SMS "+(i+1)+" · "+u+"/"+(r.segs.length>1?r.per:r.single)));d.appendChild(el("pre",null,sg));tip.appendChild(d)})}'
+        . 'input.addEventListener("input",update);update()})();</script>';
 }
 
 function client_page(string $self, array $c, ?array $flash): string
@@ -598,12 +722,33 @@ function page(string $title, string $body): void
         . '.filters label{margin:0;font-size:13px;color:var(--mut)}.filters input,.filters select{width:100%;height:36px}'
         . '.fbtn{display:flex;gap:12px;align-items:center;height:36px}.muted{color:var(--mut);font-size:13px;margin:4px 0 8px}'
         . '.pager{display:flex;justify-content:space-between}'
-        . '.hlinks{display:flex;gap:16px;align-items:center}'
+        . '.hlinks{display:flex;gap:16px;align-items:center;flex-wrap:wrap}.narrow.wide{max-width:560px}'
+        . '.secret{display:flex;gap:10px;align-items:center;flex-wrap:wrap;background:var(--bg);border:1px solid var(--bd);'
+        . 'border-radius:8px;padding:12px 14px;margin:8px 0}.secret code{font-size:20px;letter-spacing:1px;word-break:break-all}'
+        . 'button.plain{background:#fff;color:var(--fg);border-color:var(--bd)}'
+        // Buttons inside table rows are smaller, all of the same height.
+        . 'td button,td a.btn{height:28px;padding:3px 10px;font-size:13px;line-height:20px}'
+        . '.smsinfo{position:relative;display:inline-block;margin-top:8px;font-size:13px;color:var(--mut);cursor:help;'
+        . 'border-bottom:1px dotted var(--mut)}.smsinfo .tip{display:none;position:absolute;left:0;top:100%;margin-top:6px;z-index:5;'
+        . 'width:min(560px,85vw);background:#fff;color:var(--fg);border:1px solid var(--bd);border-radius:8px;padding:10px 12px;'
+        . 'box-shadow:0 6px 20px rgba(16,24,40,.12);cursor:auto}.smsinfo:hover .tip,.smsinfo:focus .tip,.smsinfo:focus-within .tip{display:block}'
+        . '.tipnote{color:var(--mut);margin:2px 0 8px}.seg{margin-top:6px}.seghead{font-size:12px;color:var(--mut)}'
+        . '.seg pre{margin:2px 0 0;padding:6px 8px;background:var(--bg);border-radius:6px;white-space:pre-wrap;word-break:break-word;font-size:13px}'
         . '.code{border:1px solid var(--bd);border-radius:8px;margin:8px 0 14px;overflow:hidden}'
         . '.code-head{display:flex;justify-content:space-between;align-items:center;background:var(--bg);padding:4px 10px;font-size:12px;color:var(--mut)}'
         . 'pre{margin:0;padding:12px;overflow-x:auto;font-size:13px;line-height:1.45}pre.flow{background:var(--bg);border-radius:8px}'
         . 'button.copy{height:auto;padding:2px 10px;font-size:12px;line-height:16px;background:#fff;color:var(--ac);border-color:var(--bd)}button.copy.is-copied{color:var(--ok)}'
         . '.toc ol{margin:6px 0 0;padding-left:20px;columns:2}h4{font-size:13px;margin:12px 0 4px}section p,section li{max-width:75ch}'
         . '@media(max-width:700px){.toc ol{columns:1}.opt{display:none}.stats{grid-template-columns:repeat(3,1fr)}th,td{padding:6px 4px}.card{padding:14px 12px}}'
-        . '</style></head><body><main>' . $body . '</main></body></html>';
+        . '</style></head><body><main>' . $body . '</main><script>'
+        // Clipboard: navigator.clipboard only exists on HTTPS/localhost; fall back to execCommand.
+        . 'function copied(el){var t=el.textContent;el.textContent="Copied";el.classList.add("is-copied");'
+        . 'setTimeout(function(){el.textContent=t;el.classList.remove("is-copied")},1500)}'
+        . 'function legacyCopy(text,el){var ta=document.createElement("textarea");ta.value=text;'
+        . 'ta.style.cssText="position:fixed;top:0;left:0;opacity:0;";document.body.appendChild(ta);ta.focus();ta.select();'
+        . 'try{document.execCommand("copy");copied(el)}catch(e){}document.body.removeChild(ta)}'
+        . 'function copyText(text,el){if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(text)'
+        . '.then(function(){copied(el)},function(){legacyCopy(text,el)})}else{legacyCopy(text,el)}}'
+        . 'function copyCode(btn){copyText(btn.closest(".code").querySelector("code").textContent,btn)}'
+        . '</script></body></html>';
 }

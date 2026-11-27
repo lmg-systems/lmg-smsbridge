@@ -8,8 +8,7 @@ return [
         'user' => 'ACCOUNT_smsbridge',
         'password' => 'CHANGE-ME',
     ],
-    // php bin/hash-password.php
-    'admin_password_hash' => '',
+    // The admin password is not set here: the first visit to /admin generates it.
 
     // Starting limits for new phones (then edited per phone in the admin page) —
     // they protect the SIM from the operator's fair-use rules.

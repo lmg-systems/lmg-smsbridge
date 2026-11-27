@@ -5,13 +5,12 @@ declare(strict_types=1);
 
 namespace SmsBridge;
 
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
 
 function defaults(): array
 {
     return [
         'db' => ['dsn' => '', 'user' => null, 'password' => null],
-        'admin_password_hash' => '',   // php bin/hash-password.php
         'timezone' => 'Europe/Lisbon',
         'lease_seconds' => 120,        // time a phone has to report a message it took
         'max_attempts' => 3,           // leases before a message fails
@@ -158,6 +157,9 @@ function migrations(): array
         "ALTER TABLE $t ADD COLUMN window_end VARCHAR(5) NOT NULL DEFAULT ''",
     ];
     return [
+        5 => [
+            'CREATE TABLE settings (name VARCHAR(64) NOT NULL PRIMARY KEY, value TEXT NOT NULL)',
+        ],
         4 => [
             'CREATE TABLE auth_failures (scope VARCHAR(16) NOT NULL, ip VARCHAR(45) NOT NULL, at INT NOT NULL)',
             'CREATE INDEX idx_auth_failures ON auth_failures (scope, ip, at)',
@@ -228,29 +230,60 @@ function normalize_number(string $n): ?string
     return preg_match('/^\+[1-9][0-9]{6,14}$/', $n) ? $n : null;
 }
 
-/** Number of SMS parts the text needs (GSM 7-bit or UCS-2). */
-function sms_parts(string $text): int
+// GSM 03.38 alphabet: basic characters cost one unit, extension characters two.
+const GSM_BASIC = '@£$¥èéùìòÇ' . "\n" . 'Øø' . "\r" . 'ÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ !"#¤%&\'()*+,-./0123456789:;<=>?'
+    . '¡ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§¿abcdefghijklmnopqrstuvwxyzäöñüà';
+const GSM_EXT = '^{}\\[~]|€' . "\f";
+
+/**
+ * Splits a text as SMS does: GSM 7-bit (160 units, or 153 per part) when every character is in
+ * the GSM alphabet, else Unicode (70 UTF-16 units, or 67 per part). A character is never cut
+ * between parts. The admin page runs the same algorithm in JavaScript (sms_split_js()).
+ * Returns ['encoding' => 'GSM'|'Unicode', 'units' => int, 'segments' => string[]].
+ */
+function sms_split(string $text): array
 {
-    $gsm = '@£$¥èéùìòÇ' . "\n" . 'Øø' . "\r" . 'ÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ !"#¤%&\'()*+,-./0123456789:;<=>?'
-        . '¡ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§¿abcdefghijklmnopqrstuvwxyzäöñüà';
-    $ext = '^{}\\[~]|€';
-    $units = 0;
-    $isGsm = true;
-    foreach (mb_str_split($text) as $ch) {
-        if (mb_strpos($gsm, $ch) !== false) {
-            $units++;
-        } elseif (mb_strpos($ext, $ch) !== false) {
-            $units += 2;
-        } else {
-            $isGsm = false;
+    $chars = mb_str_split($text);
+    $gsm = true;
+    foreach ($chars as $ch) {
+        if (mb_strpos(GSM_BASIC, $ch) === false && mb_strpos(GSM_EXT, $ch) === false) {
+            $gsm = false;
             break;
         }
     }
-    if (!$isGsm) {
-        $units = mb_strlen($text);
-        return $units <= 70 ? 1 : (int) ceil($units / 67);
+    $cost = $gsm
+        ? fn(string $ch) => mb_strpos(GSM_EXT, $ch) !== false ? 2 : 1
+        : fn(string $ch) => mb_ord($ch) > 0xFFFF ? 2 : 1;
+    [$single, $per] = $gsm ? [160, 153] : [70, 67];
+    $units = 0;
+    foreach ($chars as $ch) {
+        $units += $cost($ch);
     }
-    return $units <= 160 ? 1 : (int) ceil($units / 153);
+    $segments = [];
+    if ($units <= $single) {
+        $segments = $text === '' ? [] : [$text];
+    } else {
+        $cur = '';
+        $used = 0;
+        foreach ($chars as $ch) {
+            $c = $cost($ch);
+            if ($used + $c > $per) {
+                $segments[] = $cur;
+                $cur = '';
+                $used = 0;
+            }
+            $cur .= $ch;
+            $used += $c;
+        }
+        $segments[] = $cur;
+    }
+    return ['encoding' => $gsm ? 'GSM' : 'Unicode', 'units' => $units, 'segments' => $segments];
+}
+
+/** Number of SMS parts the text needs. */
+function sms_parts(string $text): int
+{
+    return max(1, count(sms_split($text)['segments']));
 }
 
 function iso(?int $t): ?string
@@ -312,4 +345,54 @@ function active_lockouts(): array
         }
     }
     return $out;
+}
+
+// --- Settings kept in the database ------------------------------------------------------------
+
+function setting(string $name): ?string
+{
+    $v = val('SELECT value FROM settings WHERE name = ?', [$name]);
+    return $v === null ? null : (string) $v;
+}
+
+function set_setting(string $name, string $value): void
+{
+    db()->beginTransaction();
+    q('DELETE FROM settings WHERE name = ?', [$name]);
+    q('INSERT INTO settings (name, value) VALUES (?, ?)', [$name, $value]);
+    db()->commit();
+}
+
+// --- Admin password -------------------------------------------------------------------------
+// One password, no username. The server generates it; it is stored only as a hash in the
+// settings table. Lost it? Delete the row admin_password_hash from settings (e.g. in
+// phpMyAdmin): the next visit to /admin offers to generate a new one.
+
+function admin_hash(): string
+{
+    return setting('admin_password_hash') ?? '';
+}
+
+/** Changes whenever the password changes, which signs out every other session. */
+function admin_epoch(): int
+{
+    return (int) (setting('admin_epoch') ?? 0);
+}
+
+function generate_admin_password(): string
+{
+    $alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+    $pw = '';
+    for ($i = 0; $i < 24; $i++) {
+        $pw .= $alphabet[random_int(0, strlen($alphabet) - 1)];
+    }
+    return $pw;
+}
+
+function store_admin_password(string $password): int
+{
+    set_setting('admin_password_hash', password_hash($password, PASSWORD_DEFAULT));
+    $epoch = admin_epoch() + 1;
+    set_setting('admin_epoch', (string) $epoch);
+    return $epoch;
 }

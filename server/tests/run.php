@@ -11,7 +11,6 @@ mkdir($dir);
 $cfgFile = "$dir/config.php";
 file_put_contents($cfgFile, '<?php return ' . var_export([
     'db' => ['dsn' => "sqlite:$dir/db.sqlite"],
-    'admin_password_hash' => password_hash('admin-password-test', PASSWORD_DEFAULT),
     'min_interval_seconds' => 0,
     'daily_cap' => 3,
     'lease_seconds' => 2,
@@ -235,12 +234,7 @@ try {
     check(str_contains($log, 'POST /json {"id":"' . $jid . '","to":"+351913000000","status":"failed"'), 'JSON callback for failed');
 
     echo "Admin\n";
-    [$c, $b] = http('GET', "$base/admin");
-    check($c === 200 && str_contains($b, 'type="password"'), 'admin asks for a password');
-    [$c] = http('POST', "$base/admin", null, [], ['password' => 'wrong']);
-    check($c === 200, 'wrong admin password stays on login');
-
-    // Signed-in session (cookie jar) for the history page.
+    // Signed-in session (cookie jar) for the admin pages.
     $jar = "$dir/cookies.txt";
     $admin = function (string $method, string $url, ?array $form = null) use ($jar): array {
         $ch = curl_init($url);
@@ -254,8 +248,23 @@ try {
         curl_close($ch);
         return [$code, $body];
     };
-    [$c] = $admin('POST', "$base/admin", ['password' => 'admin-password-test']);
-    check($c === 302, 'admin login redirects');
+    $csrfOf = fn(string $html) => preg_match('/name="csrf" value="([0-9a-f]+)"/', $html, $mm) ? $mm[1] : '';
+    $pwOf = fn(string $html) => preg_match('/<code id="newpw">([A-Za-z0-9]+)<\/code>/', $html, $mm) ? $mm[1] : '';
+
+    [$c, $b] = $admin('GET', "$base/admin");
+    check($c === 200 && str_contains($b, 'Generate the admin password') && !str_contains($b, 'type="password"'),
+        'fresh install: /admin offers to generate the password');
+    $admin('POST', "$base/admin", ['csrf' => $csrfOf($b), 'action' => 'setup_generate']);
+    [$c, $b] = $admin('GET', "$base/admin");
+    $adminPw = $pwOf($b);
+    check(strlen($adminPw) === 24 && str_contains($b, 'I have copied the password') && admin_hash() === '',
+        'the server generates a 24-character password, not in use before confirming');
+    [$c] = $admin('POST', "$base/admin", ['csrf' => $csrfOf($b), 'action' => 'setup_confirm']);
+    check($c === 302 && password_verify($adminPw, (string) setting('admin_password_hash')), 'confirming stores it and signs in');
+    [$c, $b] = http('GET', "$base/admin");
+    check($c === 200 && str_contains($b, 'type="password"'), 'other browsers now get the sign-in form');
+    [$c] = http('POST', "$base/admin", null, [], ['password' => 'wrong']);
+    check($c === 200, 'wrong admin password stays on sign-in');
     [$c, $b] = $admin('GET', "$base/admin");
     check(str_contains($b, 'View history'), 'dashboard links to the history');
     [$c, $b] = $admin('GET', "$base/admin/history");
@@ -287,7 +296,7 @@ try {
     check(str_contains($b, 'Desk') && str_contains($b, '10/h · 100/day · 1000/30 days · 5 s gap · 08:00–22:00 · expires 90 min'),
         'dashboard shows aliases and limits');
     check(str_contains($b, 'href="/admin/phones/desk"') && str_contains($b, 'href="/admin/clients/myapp"')
-        && !str_contains($b, 'id='), 'dashboard links use slugs, not ids');
+        && !preg_match('/[?&](amp;)?id=/', $b), 'dashboard links use slugs, not ids');
     q("INSERT INTO clients (name, username, password_hash, created_at) VALUES ('Acme', 'acme', 'x', ?)", [time()]);
     [$c, $b] = $admin('GET', "$base/admin");
     check(strpos($b, '<code>acme</code>') < strpos($b, '<code>myapp</code>')
@@ -318,6 +327,42 @@ try {
     [$c, $b] = http('GET', "$base/docs");
     check($c === 200 && str_contains($b, 'Integration guide') && str_contains($b, "http://127.0.0.1:$port/api/v1/messages")
         && str_contains($b, 'copyText'), 'integration guide is public, with this server\'s address in the examples');
+
+    echo "Changing the admin password\n";
+    $jarB = "$dir/cookies-b.txt";
+    $other = function (string $method, string $url, ?array $form = null) use ($jarB): array {
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_COOKIEJAR => $jarB, CURLOPT_COOKIEFILE => $jarB,
+            CURLOPT_CUSTOMREQUEST => $method]);
+        if ($form !== null) {
+            curl_setopt($ch, CURLOPT_POSTFIELDS, http_build_query($form));
+        }
+        $body = (string) curl_exec($ch);
+        curl_close($ch);
+        return [curl_getinfo($ch, CURLINFO_RESPONSE_CODE), $body];
+    };
+    $other('POST', "$base/admin", ['password' => $adminPw]);
+    [$c, $b] = $other('GET', "$base/admin");
+    check(str_contains($b, 'Admin password'), 'a second browser signs in');
+    [$c, $b] = $admin('GET', "$base/admin/password");
+    check(str_contains($b, 'Generate a new password') && str_contains($b, 'confirm('), 'password page asks before generating');
+    $admin('POST', "$base/admin", ['csrf' => $csrfOf($b), 'action' => 'pw_generate']);
+    [$c, $b] = $admin('GET', "$base/admin/password");
+    $newPw = $pwOf($b);
+    check(strlen($newPw) === 24 && $newPw !== $adminPw && password_verify($adminPw, admin_hash()),
+        'new password shown; the old one stays in use until confirmed');
+    $admin('POST', "$base/admin", ['csrf' => $csrfOf($b), 'action' => 'pw_cancel']);
+    check(password_verify($adminPw, admin_hash()), 'cancel keeps the old password');
+    [$c, $b] = $admin('GET', "$base/admin/password");
+    $admin('POST', "$base/admin", ['csrf' => $csrfOf($b), 'action' => 'pw_generate']);
+    [$c, $b] = $admin('GET', "$base/admin/password");
+    $newPw = $pwOf($b);
+    $admin('POST', "$base/admin", ['csrf' => $csrfOf($b), 'action' => 'pw_confirm']);
+    [$c, $b] = $admin('GET', "$base/admin");
+    check(password_verify($newPw, admin_hash()) && str_contains($b, 'now in use'), '"I have copied the password" makes it the password');
+    [$c, $b] = $other('GET', "$base/admin");
+    check(str_contains($b, 'type="password"'), 'the other browser was signed out');
+    $adminPw = $newPw;
 
     echo "Lockout after failed sign-ins\n";
     q('UPDATE devices SET active = 0 WHERE id = ?', [$d2]);
@@ -358,7 +403,7 @@ try {
     for ($i = 0; $i < 5; $i++) {
         $login('wrong');
     }
-    [$c, $b] = $login('admin-password-test');
+    [$c, $b] = $login($adminPw);
     check($c === 429 && str_contains($b, 'Too many failed attempts'), '5 wrong admin passwords lock the sign-in');
 } finally {
     proc_terminate($srv);

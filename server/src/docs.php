@@ -286,18 +286,7 @@ TXT)
         . '<tr><td><code>failed</code></td><td>the phone could not send it, or never reported back, or it was cancelled; see <code>error</code></td><td>yes</td></tr>'
         . '<tr><td><code>expired</code></td><td>waited longer than the client\'s message lifetime</td><td>yes</td></tr></table>'
         . '<p class="muted">The text of a message is erased once it reaches a final status; the rest is kept for '
-        . (int) $cfg['retention_days'] . ' days.</p></section>'
-        . '<script>'
-        // Clipboard: navigator.clipboard only exists on HTTPS/localhost; fall back to execCommand.
-        . 'function copied(el){var t=el.textContent;el.textContent="Copied";el.classList.add("is-copied");'
-        . 'setTimeout(function(){el.textContent=t;el.classList.remove("is-copied")},1500)}'
-        . 'function legacyCopy(text,el){var ta=document.createElement("textarea");ta.value=text;'
-        . 'ta.style.cssText="position:fixed;top:0;left:0;opacity:0;";document.body.appendChild(ta);ta.focus();ta.select();'
-        . 'try{document.execCommand("copy");copied(el)}catch(e){}document.body.removeChild(ta)}'
-        . 'function copyText(text,el){if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(text)'
-        . '.then(function(){copied(el)},function(){legacyCopy(text,el)})}else{legacyCopy(text,el)}}'
-        . 'function copyCode(btn){copyText(btn.closest(".code").querySelector("code").textContent,btn)}'
-        . '</script>';
+        . (int) $cfg['retention_days'] . ' days.</p></section>';
 
     page('Integration guide · LG-smsBridge', $body);
 }
