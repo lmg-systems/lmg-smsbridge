@@ -1,7 +1,9 @@
 # lg-smsbridge
 
 An SMS gateway that sends through an Android phone's own SIM card, with no
-third-party service in the path. Any client that talks to a Kannel-style HTTP gateway can use it.
+third-party service in the path. Any application that talks to a Kannel-style HTTP
+gateway, or to a simple JSON API, can use it — for example to send one-time codes
+without a commercial SMS provider.
 
 ```
 client ──HTTP (Kannel sendsms or JSON)──▶ server (PHP + SQLite or MariaDB) ◀──polls── Android app ──SMS──▶ recipient
@@ -136,8 +138,16 @@ generates a new one.
 
 ## Using it from an application
 
-Applications that support a Kannel or "generic HTTP SMS gateway" need the URL
-`https://sms.example.pt/cgi-bin/sendsms`, a username (e.g. `myapp`) and the client's password.
+Applications that support a Kannel or "generic HTTP SMS gateway" need three settings:
+
+| Setting | Value |
+|---|---|
+| URL | `https://sms.example.pt/cgi-bin/sendsms` (in a folder: `https://example.pt/lg-smsbridge/cgi-bin/sendsms`) |
+| username | the client's username, e.g. `myapp` |
+| password | the client's password |
+
+For everything else — the JSON API, delivery reports and code examples — see the
+**Integration guide** at `/docs` on your server, or `docs/protocol.md`.
 
 ## Limits and caveats
 
