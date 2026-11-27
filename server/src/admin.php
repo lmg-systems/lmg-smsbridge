@@ -60,6 +60,11 @@ function admin(string $base, string $sub = ''): void
         }
         $error = '';
         $locked = lockout_remaining('admin');
+        if ($_SERVER['REQUEST_METHOD'] === 'POST' && !isset($_POST['password'])) {
+            // A form from a page of the signed-in admin, sent after the session ended: not a sign-in attempt.
+            header("Location: $self");
+            return;
+        }
         if ($_SERVER['REQUEST_METHOD'] === 'POST' && $locked === 0) {
             if (password_verify((string) ($_POST['password'] ?? ''), admin_hash())) {
                 clear_failures('admin');
@@ -85,8 +90,10 @@ function admin(string $base, string $sub = ''): void
 
     if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (!hash_equals($_SESSION['csrf'] ?? '', (string) ($_POST['csrf'] ?? ''))) {
-            http_response_code(400);
-            exit('Invalid request.');
+            // A form from an older page (sent twice, or after signing in again): nothing is done.
+            $_SESSION['flash'] = ['err', 'That page had expired, so nothing was changed. Please try again.'];
+            header("Location: $self");
+            return;
         }
         // Post/redirect/get: the result is shown once, after the redirect.
         $back = (string) ($_POST['back'] ?? '');
@@ -167,8 +174,8 @@ function setup(string $self): void
 {
     if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (!hash_equals($_SESSION['csrf'], (string) ($_POST['csrf'] ?? ''))) {
-            http_response_code(400);
-            exit('Invalid request.');
+            header("Location: $self");
+            return;
         }
         $action = (string) ($_POST['action'] ?? '');
         if ($action === 'setup_generate') {
@@ -725,7 +732,7 @@ function page(string $title, string $body): void
         . '.hlinks{display:flex;gap:16px;align-items:center;flex-wrap:wrap}.narrow.wide{max-width:560px}'
         . '.secret{display:flex;gap:10px;align-items:center;flex-wrap:wrap;background:var(--bg);border:1px solid var(--bd);'
         . 'border-radius:8px;padding:12px 14px;margin:8px 0}.secret code{font-size:20px;letter-spacing:1px;word-break:break-all}'
-        . 'button.plain{background:#fff;color:var(--fg);border-color:var(--bd)}'
+        . 'button.plain{background:#fff;color:var(--fg);border-color:var(--bd)}button:disabled{opacity:.6;cursor:default}'
         // Buttons inside table rows are smaller, all of the same height.
         . 'td button,td a.btn{height:28px;padding:3px 10px;font-size:13px;line-height:20px}'
         . '.smsinfo{position:relative;display:inline-block;margin-top:8px;font-size:13px;color:var(--mut);cursor:help;'
@@ -750,5 +757,8 @@ function page(string $title, string $body): void
         . 'function copyText(text,el){if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(text)'
         . '.then(function(){copied(el)},function(){legacyCopy(text,el)})}else{legacyCopy(text,el)}}'
         . 'function copyCode(btn){copyText(btn.closest(".code").querySelector("code").textContent,btn)}'
+        // A form is sent once: its buttons are disabled after the first click (not when a confirm() was declined).
+        . 'document.addEventListener("submit",function(e){if(e.defaultPrevented)return;var f=e.target;'
+        . 'setTimeout(function(){f.querySelectorAll("button").forEach(function(b){b.disabled=true})},0)});'
         . '</script></body></html>';
 }

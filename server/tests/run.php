@@ -259,8 +259,17 @@ try {
     $adminPw = $pwOf($b);
     check(strlen($adminPw) === 24 && str_contains($b, 'I have copied the password') && admin_hash() === '',
         'the server generates a 24-character password, not in use before confirming');
-    [$c] = $admin('POST', "$base/admin", ['csrf' => $csrfOf($b), 'action' => 'setup_confirm']);
+    $setupCsrf = $csrfOf($b);
+    [$c] = $admin('POST', "$base/admin", ['csrf' => $setupCsrf, 'action' => 'setup_confirm']);
     check($c === 302 && password_verify($adminPw, (string) setting('admin_password_hash')), 'confirming stores it and signs in');
+    [$c] = $admin('POST', "$base/admin", ['csrf' => $setupCsrf, 'action' => 'setup_confirm']);   // sent twice
+    [$c2, $b] = $admin('GET', "$base/admin");
+    check($c === 302 && str_contains($b, 'That page had expired') && password_verify($adminPw, admin_hash()),
+        'the same confirmation sent twice returns to the dashboard, nothing changed');
+    $failures = (int) val("SELECT COUNT(*) FROM auth_failures WHERE scope = 'admin'");
+    [$c] = http('POST', "$base/admin", null, [], ['csrf' => 'old', 'action' => 'test']);
+    check($c === 302 && (int) val("SELECT COUNT(*) FROM auth_failures WHERE scope = 'admin'") === $failures,
+        'a stale form sent without a session is not a failed sign-in');
     [$c, $b] = http('GET', "$base/admin");
     check($c === 200 && str_contains($b, 'type="password"'), 'other browsers now get the sign-in form');
     [$c] = http('POST', "$base/admin", null, [], ['password' => 'wrong']);
