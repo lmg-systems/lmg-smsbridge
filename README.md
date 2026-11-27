@@ -23,9 +23,10 @@ client ──HTTP (Kannel sendsms or JSON)──▶ server (PHP + MariaDB) ◀�
 4. **Cron** (*Cron Jobs*, every minute):
    `* * * * * php /home/ACCOUNT/lg-smsbridge/server/bin/cron.php`
 5. Open `https://sms.example.pt/admin`, sign in (the tables are created on first use) and:
-   - **Clientes → Criar cliente** (e.g. `myapp`). The password is shown once.
-   - **Telemóveis → Emparelhar um telemóvel**. It shows a code valid for 15 minutes.
-   - **Enviar teste** once the phone is on.
+   - **Clients → Create client** (e.g. `myapp`). The password is shown once.
+     **Edit** sets its usage limits.
+   - **Phones → Pair a phone**. It shows a code valid for 15 minutes.
+   - **Send a test** once the phone is on.
 
 ## Phone
 
@@ -34,8 +35,8 @@ client ──HTTP (Kannel sendsms or JSON)──▶ server (PHP + MariaDB) ◀�
 2. Copy the APK to the phone and install it. Android asks you to allow installing
    from that source.
 3. Open the app. Enter the server address, the pairing code and a name, then tap
-   **Emparelhar** and **Ligar o gateway**. Allow SMS and notifications, and turn off
-   battery optimisation.
+   **Pair** and **Start the gateway**. Allow SMS and notifications, and turn off
+   battery optimization. The phone's name can be changed later in the app (**Save name**).
 4. Leave the phone on the charger and on Wi-Fi. On a dual-SIM phone, messages go out
    through the SIM chosen for SMS in Android's settings.
 
@@ -46,9 +47,14 @@ Applications that support a Kannel or "generic HTTP SMS gateway" need the URL
 
 ## Limits and caveats
 
-- **Sending limits per phone:** `min_interval_seconds` (default 10) and `daily_cap`
-  (default 200). Tariffs with free or unlimited SMS usually forbid automated sending.
-  Keep the volume low and check the SIM's terms.
+- **Usage limits:** each client and each phone has its own limits, edited in the admin
+  page (messages per 1 hour / 1 day / 7 days / 30 days, minimum gap, sending window,
+  and for clients a message lifetime). Over a limit, messages stay queued. New phones
+  start at 200 a day with a 10-second gap (`daily_cap`, `min_interval_seconds`).
+  Tariffs with free or unlimited SMS usually forbid automated sending: keep the
+  volume low and check the SIM's terms.
+- **Phone identity:** the app identifies the phone by its Android ID (Android does not
+  give ordinary apps the IMEI). Pairing the same phone again keeps its alias and limits.
 - **Sender:** the recipient sees the SIM's number. The `from` parameter is only stored.
 - **Duplicates:** a phone that sends but cannot report before its lease ends
   (120 s) may send a message twice.

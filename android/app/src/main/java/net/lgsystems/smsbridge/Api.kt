@@ -10,8 +10,14 @@ class ApiException(val code: Int, message: String) : IOException(message)
 /** The bridge server's device API (docs/protocol.md §3). */
 class Api(private val server: String, private val token: String = "") {
 
-    fun pair(code: String, name: String): JSONObject =
-        post("/device/v1/pair", JSONObject().put("code", code).put("name", name).put("app_version", BuildConfig.VERSION_NAME))
+    fun pair(code: String, name: String, deviceKey: String): JSONObject =
+        post("/device/v1/pair", JSONObject().put("code", code).put("name", name).put("device_key", deviceKey)
+            .put("app_version", BuildConfig.VERSION_NAME))
+
+    /** Reports the phone's name and app version; the answer carries the administrator's alias. */
+    fun hello(name: String, deviceKey: String): JSONObject =
+        post("/device/v1/hello", JSONObject().put("name", name).put("device_key", deviceKey)
+            .put("app_version", BuildConfig.VERSION_NAME))
 
     fun next(info: String): JSONObject =
         post("/device/v1/next", JSONObject().put("app_version", BuildConfig.VERSION_NAME).put("info", info))

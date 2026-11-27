@@ -85,8 +85,18 @@ Bearer token in `Authorization`. All bodies are JSON.
 **Pairing.** The administrator creates a one-time pairing code (valid 15 minutes)
 in the admin page. The app sends:
 
-`POST /device/v1/pair` `{"code": "K7Q2-9XMB", "name": "Samsung A14", "app_version": "0.1.0"}`
-→ `{"device_id": 3, "token": "…"}` (the token is shown only once).
+`POST /device/v1/pair` `{"code": "K7Q2-9XMB", "name": "Samsung A14", "device_key": "3f2a9c1e7b4d8a60", "app_version": "0.2.0"}`
+→ `{"device_id": 3, "token": "…", "name": "Samsung A14", "alias": ""}` (the token is shown only once).
+
+`device_key` identifies the phone: a phone that pairs again with the same key keeps its
+record (alias, limits, history) and gets a new token; the old one stops working. The app
+uses the Android ID, because Android 10 and later do not let ordinary apps read the IMEI.
+The Android ID survives reinstalls and updates, and changes only on a factory reset.
+
+**Name.** `POST /device/v1/hello` `{"name": "Office phone", "device_key": "…", "app_version": "0.2.0"}`
+→ `{"device_id": 3, "name": "Office phone", "alias": "Desk"}`. The app sends it when it
+starts and when the user changes the phone's name. The administrator may set an alias
+on the server, which is shown instead of the phone's own name.
 
 **Next message.** `POST /device/v1/next` `{"app_version": "0.1.0", "info": "battery 87%, charging"}`
 
@@ -95,10 +105,23 @@ in the admin page. The app sends:
 ```
 
 or `{"message": null, "retry_after": 5}`. The app waits `retry_after` seconds
-before asking again; with a message, it sends it and asks again at once. The
-server uses `retry_after` to enforce the sending limits (minimum interval between
-messages and daily cap per phone), protecting the SIM from the operator's
-fair-use rules.
+before asking again; with a message, it sends it and asks again at once.
+
+**Usage limits.** Each client and each phone has, set in the admin page:
+
+| Limit | |
+|---|---|
+| messages in 1 hour, 1 day, 7 days, 30 days | rolling windows; 0 = no limit |
+| minimum gap | seconds between two messages; 0 = none |
+| sending window | `HH:MM`–`HH:MM` in the server's time zone (may cross midnight); empty = any time |
+| message lifetime (clients only) | a message queued longer than this expires; 0 = never |
+
+Messages that count are those handed to a phone, sent or delivered (failures do not
+count). When a client is over a limit its messages stay queued, and other clients'
+messages go first. When a phone is over a limit it gets no message and is told to ask
+again within 60 seconds, so that a raised limit takes effect soon. New phones start with
+`daily_cap` and `min_interval_seconds` from the configuration; new clients with
+`message_ttl_seconds`. Phone limits protect the SIM from the operator's fair-use rules.
 
 A message is leased to the phone for `lease_seconds` (default 120). If no report
 arrives in time it goes back to the queue, up to `max_attempts` (default 3); then

@@ -93,10 +93,16 @@ class GatewayService : Service() {
     private fun loop() {
         val sender = SmsSender(this)
         var failures = 0
+        var greeted = false
         while (running) {
             val api = Api(prefs.server, prefs.token)
             var delay: Int
             try {
+                if (!greeted) {
+                    // Tells the server this phone's name and app version once per start.
+                    prefs.alias = api.hello(prefs.deviceName, prefs.deviceKey).optString("alias")
+                    greeted = true
+                }
                 flushReports(api)
                 val answer = api.next(info())
                 prefs.lastContact = System.currentTimeMillis()
@@ -168,7 +174,7 @@ class GatewayService : Service() {
         val b = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return ""
         val level = b.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) * 100 / maxOf(b.getIntExtra(BatteryManager.EXTRA_SCALE, 100), 1)
         val plugged = b.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
-        return "bateria $level%" + if (plugged) ", a carregar" else ", sem carregador"
+        return "battery $level%" + if (plugged) ", charging" else ", not charging"
     }
 
     private fun setState(state: String) {

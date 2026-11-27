@@ -6,7 +6,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Settings, the queue of reports still to send to the server, and the status shown on screen. */
-class Prefs(context: Context) {
+class Prefs(private val context: Context) {
     private val p: SharedPreferences =
         context.applicationContext.getSharedPreferences("smsbridge", Context.MODE_PRIVATE)
 
@@ -19,6 +19,10 @@ class Prefs(context: Context) {
     var deviceName: String
         get() = p.getString("device_name", "") ?: ""
         set(v) = p.edit().putString("device_name", v).apply()
+    /** Alias the administrator set on the server ("" = none). */
+    var alias: String
+        get() = p.getString("alias", "") ?: ""
+        set(v) = p.edit().putString("alias", v).apply()
     /** The user wants the gateway on (also restarts it after a reboot). */
     var enabled: Boolean
         get() = p.getBoolean("enabled", false)
@@ -35,6 +39,15 @@ class Prefs(context: Context) {
         set(v) = p.edit().putString("last_error", v).apply()
 
     val paired get() = server.isNotEmpty() && token.isNotEmpty()
+
+    /**
+     * Stable key of this phone for this app (Android ID). Android 10+ does not let ordinary apps
+     * read the IMEI; the Android ID survives reinstalls and updates, and changes only on a factory reset.
+     */
+    val deviceKey: String
+        @android.annotation.SuppressLint("HardwareIds")
+        get() = android.provider.Settings.Secure.getString(context.contentResolver,
+            android.provider.Settings.Secure.ANDROID_ID) ?: ""
 
     /** Sent/failed counters per day (yyyyMMdd). */
     fun count(kind: String, day: String): Int = p.getInt("count_${kind}_$day", 0)

@@ -84,10 +84,11 @@ class MainActivity : Activity() {
             error.text = getString(R.string.pairing)
             Thread {
                 try {
-                    val answer = Api(url).pair(code.text.toString().trim(), name.text.toString().trim())
+                    val answer = Api(url).pair(code.text.toString().trim(), name.text.toString().trim(), prefs.deviceKey)
                     runOnUiThread {
                         prefs.server = url
-                        prefs.deviceName = name.text.toString().trim()
+                        prefs.deviceName = answer.optString("name", name.text.toString().trim())
+                        prefs.alias = answer.optString("alias")
                         prefs.token = answer.getString("token")
                         render()
                     }
@@ -103,7 +104,35 @@ class MainActivity : Activity() {
     }
 
     private fun renderPaired() {
-        root.addView(text(getString(R.string.paired_as, prefs.deviceName, prefs.server)))
+        root.addView(text(getString(R.string.paired_to, prefs.server)))
+        val name = field(getString(R.string.name_hint), prefs.deviceName, 0)
+        val nameStatus = text("").apply { alpha = 0.7f }
+        if (prefs.alias.isNotEmpty()) nameStatus.text = getString(R.string.alias_on_server, prefs.alias)
+        val save = button(getString(R.string.save_name)) {}
+        save.setOnClickListener {
+            val newName = name.text.toString().trim()
+            if (newName.isEmpty()) return@setOnClickListener
+            save.isEnabled = false
+            nameStatus.text = getString(R.string.saving)
+            Thread {
+                try {
+                    val answer = Api(prefs.server, prefs.token).hello(newName, prefs.deviceKey)
+                    runOnUiThread {
+                        prefs.deviceName = answer.optString("name", newName)
+                        prefs.alias = answer.optString("alias")
+                        nameStatus.text = getString(R.string.name_saved) +
+                            if (prefs.alias.isNotEmpty()) " " + getString(R.string.alias_on_server, prefs.alias) else ""
+                        save.isEnabled = true
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        nameStatus.text = getString(R.string.name_failed, e.message ?: e.javaClass.simpleName)
+                        save.isEnabled = true
+                    }
+                }
+            }.start()
+        }
+        root.addView(nameStatus)
         if (prefs.server.startsWith("http://")) {
             root.addView(text(getString(R.string.warn_http)).apply { setTextColor(0xFFB54708.toInt()) })
         }
@@ -130,6 +159,7 @@ class MainActivity : Activity() {
             }
         }
         root.addView(text(getString(R.string.tips)).apply { setPadding(0, dp(16), 0, 0); alpha = 0.7f })
+        root.addView(text(getString(R.string.device_key, prefs.deviceKey)).apply { alpha = 0.5f; textSize = 12f })
         button(getString(R.string.unpair)) {
             AlertDialog.Builder(this)
                 .setMessage(R.string.unpair_confirm)

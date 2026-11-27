@@ -22,8 +22,9 @@ $path = '/' . trim($path, '/');
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 
 try {
-    if ($path === '/admin') {
-        admin($base);
+    ensure_schema();
+    if ($path === '/admin' || str_starts_with($path, '/admin/')) {
+        admin($base, substr($path, strlen('/admin')));
     } elseif (in_array($path, ['/cgi-bin/sendsms', '/sendsms'], true)) {
         ensure_schema();
         kannel_sendsms();
@@ -35,6 +36,8 @@ try {
     } elseif ($path === '/device/v1/pair' && $method === 'POST') {
         ensure_schema();
         device_pair();
+    } elseif ($path === '/device/v1/hello' && $method === 'POST') {
+        device_hello();
     } elseif ($path === '/device/v1/next' && $method === 'POST') {
         device_next();
     } elseif (preg_match('#^/device/v1/messages/([0-9a-f]{32})/status$#', $path, $m) && $method === 'POST') {
@@ -56,7 +59,7 @@ if (function_exists('fastcgi_finish_request')) {
     fastcgi_finish_request();
 }
 try {
-    if (str_starts_with($path, '/device/v1/') || $path === '/admin') {
+    if (str_starts_with($path, '/device/v1/') || str_starts_with($path, '/admin')) {
         run_callbacks(10);
     }
 } catch (\Throwable $e) {

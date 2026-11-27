@@ -1,31 +1,42 @@
 <?php
-// lg-smsbridge — administration page: phones, clients, queue and a test send.
+// lg-smsbridge — administration page: phones, clients, limits, queue, history and a test send.
 
 declare(strict_types=1);
 
 namespace SmsBridge;
 
-function h(?string $s): string
+const STATUS_LABELS = ['queued' => 'queued', 'leased' => 'on phone', 'sent' => 'sent', 'delivered' => 'delivered',
+    'undelivered' => 'not delivered', 'failed' => 'failed', 'expired' => 'expired'];
+
+const LIMIT_LABELS = ['limit_hour' => ['1 hour', '/h'], 'limit_day' => ['1 day', '/day'],
+    'limit_week' => ['7 days', '/7 days'], 'limit_month' => ['30 days', '/30 days']];
+
+function h(mixed $s): string
 {
     return htmlspecialchars((string) $s, ENT_QUOTES, 'UTF-8');
 }
 
-function when(?int $t): string
+function fmt_time(mixed $t): string
+{
+    return $t === null ? '—' : date('M j, g:i A', (int) $t);
+}
+
+function when(mixed $t): string
 {
     if ($t === null) {
         return '—';
     }
-    $ago = time() - $t;
+    $ago = time() - (int) $t;
     if ($ago < 60) {
-        return "há {$ago} s";
+        return "{$ago} s ago";
     }
     if ($ago < 3600) {
-        return 'há ' . intdiv($ago, 60) . ' min';
+        return intdiv($ago, 60) . ' min ago';
     }
-    return date('d/m H:i', $t);
+    return fmt_time($t);
 }
 
-function admin(string $base): void
+function admin(string $base, string $sub = ''): void
 {
     session_name('smsbridge');
     session_set_cookie_params(['httponly' => true, 'samesite' => 'Strict',
@@ -47,38 +58,102 @@ function admin(string $base): void
                 return;
             }
             sleep(1);
-            $error = $hash === '' ? 'Falta definir admin_password_hash na configuração.' : 'Palavra-passe errada.';
+            $error = $hash === '' ? 'admin_password_hash is not set in the configuration.' : 'Wrong password.';
         }
-        page('Entrar · LG-smsBridge', '<form method="post" class="card narrow"><h2>LG-smsBridge</h2>'
-            . ($error ? '<p class="errtxt">' . h($error) . '</p>' : '')
-            . '<label>Palavra-passe<input type="password" name="password" autofocus required></label>'
-            . '<button>Entrar</button></form>');
+        page('Sign in · LG-smsBridge', '<form method="post" class="card narrow"><h2>LG-smsBridge</h2>'
+            . ($error ? '<p class="err">' . h($error) . '</p>' : '')
+            . '<label>Password<input type="password" name="password" autofocus required></label>'
+            . '<button>Sign in</button></form>');
         return;
     }
 
     ensure_schema();
-    $flash = [];
     if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (!hash_equals($_SESSION['csrf'] ?? '', (string) ($_POST['csrf'] ?? ''))) {
             http_response_code(400);
-            exit('Pedido inválido.');
+            exit('Invalid request.');
         }
-        $flash = admin_action((string) ($_POST['action'] ?? ''));
-        if ($flash === null) {
-            header("Location: $self");
-            return;
+        // Post/redirect/get: the result is shown once, after the redirect.
+        $back = (string) ($_POST['back'] ?? '');
+        $result = admin_action($self, (string) ($_POST['action'] ?? ''));
+        if ($result !== null) {
+            $_SESSION['flash'] = [$result[0], $result[1]];
+            $back = $result[2] ?? $back;
         }
-    }
-    housekeeping();
-    if (($_GET['view'] ?? '') === 'history' && !$flash) {
-        page('Histórico · LG-smsBridge', history($self));
+        header('Location: ' . (str_starts_with($back, $self) ? $back : $self));
         return;
     }
-    page('LG-smsBridge', dashboard($self, $flash));
+    $flash = $_SESSION['flash'] ?? null;
+    unset($_SESSION['flash']);
+    housekeeping();
+
+    // Clean addresses: /admin, /admin/history, /admin/clients/{username}, /admin/phones/{slug}.
+    $parts = explode('/', trim($sub, '/'));
+    $key = rawurldecode($parts[1] ?? '');
+    if ($sub === '' || $sub === '/') {
+        page('LG-smsBridge', dashboard($self, $flash));
+    } elseif ($parts[0] === 'history' && count($parts) === 1) {
+        page('History · LG-smsBridge', history($self, $flash));
+    } elseif ($parts[0] === 'clients' && count($parts) === 2 && ($c = row('SELECT * FROM clients WHERE username = ?', [$key]))) {
+        page($c['name'] . ' · LG-smsBridge', client_page($self, $c, $flash));
+    } elseif ($parts[0] === 'phones' && count($parts) === 2 && ($d = row('SELECT * FROM devices WHERE slug = ?', [$key]))) {
+        page(device_label($d) . ' · LG-smsBridge', device_page($self, $d, $flash));
+    } else {
+        http_response_code(404);
+        page('Not found · LG-smsBridge', '<header><h1>LG-smsBridge</h1><a href="' . h($self) . '">← Dashboard</a></header>'
+            . '<section class="card"><h2>Not found</h2><p class="muted">This page does not exist, or the client or phone '
+            . 'was renamed or removed.</p></section>');
+    }
 }
 
-/** Runs a form action. Returns messages to show, or null to redirect. */
-function admin_action(string $action): ?array
+function client_url(string $self, array $c): string
+{
+    return $self . '/clients/' . rawurlencode($c['username']);
+}
+
+function device_url(string $self, array $d): string
+{
+    return $self . '/phones/' . rawurlencode($d['slug']);
+}
+
+/** Reads and checks the limit fields of a form. Returns [values, error]. */
+function posted_limits(bool $withTtl): array
+{
+    $v = [];
+    foreach (array_keys(LIMIT_WINDOWS) as $f) {
+        $v[$f] = (int) ($_POST[$f] ?? 0);
+    }
+    $v['min_interval'] = (int) ($_POST['min_interval'] ?? 0);
+    foreach ($v as $n) {
+        if ($n < 0 || $n > 10000000) {
+            return [[], 'Limits must be whole numbers from 0 upwards (0 = no limit).'];
+        }
+    }
+    $v['window_start'] = trim((string) ($_POST['window_start'] ?? ''));
+    $v['window_end'] = trim((string) ($_POST['window_end'] ?? ''));
+    $time = '/^([01]\d|2[0-3]):[0-5]\d$/';
+    if (($v['window_start'] === '') !== ($v['window_end'] === '')
+        || ($v['window_start'] !== '' && (!preg_match($time, $v['window_start']) || !preg_match($time, $v['window_end'])))) {
+        return [[], 'The sending window needs both times (HH:MM), or neither.'];
+    }
+    if ($withTtl) {
+        $ttl = (int) ($_POST['ttl_minutes'] ?? 0);
+        if ($ttl < 0 || $ttl > 525600) {
+            return [[], 'The message lifetime must be from 0 to 525600 minutes.'];
+        }
+        $v['ttl_seconds'] = $ttl * 60;
+    }
+    return [$v, null];
+}
+
+function save_row(string $table, int $id, array $values): void
+{
+    $set = implode(', ', array_map(fn($k) => "$k = ?", array_keys($values)));
+    q("UPDATE $table SET $set WHERE id = ?", [...array_values($values), $id]);
+}
+
+/** Runs a form action. Returns [kind, html, redirect?] to show once, or null. */
+function admin_action(string $self, string $action): ?array
 {
     $id = (int) ($_POST['id'] ?? 0);
     switch ($action) {
@@ -87,8 +162,8 @@ function admin_action(string $action): ?array
             session_destroy();
             return null;
         case 'pair':
-            return ['ok', 'Código de emparelhamento (válido 15 minutos, uma só utilização): <code class="big">'
-                . h(new_pairing_code()) . '</code>'];
+            return ['ok', 'Pairing code (valid for 15 minutes, single use): <code class="big">'
+                . h(new_pairing_code()) . '</code>', $self];
         case 'device_toggle':
             q('UPDATE devices SET active = 1 - active WHERE id = ?', [$id]);
             return null;
@@ -96,24 +171,47 @@ function admin_action(string $action): ?array
             q("UPDATE messages SET status = 'queued', device_id = NULL, lease_until = NULL
                WHERE device_id = ? AND status = 'leased'", [$id]);
             q('DELETE FROM devices WHERE id = ?', [$id]);
-            return null;
+            return ['ok', 'Phone removed.', $self];
+        case 'device_save':
+            [$v, $error] = posted_limits(false);
+            if ($error !== null) {
+                return ['err', h($error)];
+            }
+            $v['alias'] = mb_substr(trim((string) ($_POST['alias'] ?? '')), 0, 100);
+            save_row('devices', $id, $v);
+            // The address follows the name shown for the phone.
+            $slug = update_device_slug(row('SELECT * FROM devices WHERE id = ?', [$id]));
+            return ['ok', 'Phone saved.', $self . '/phones/' . rawurlencode($slug)];
         case 'client_add':
             $user = strtolower(trim((string) ($_POST['username'] ?? '')));
             if (!preg_match('/^[a-z0-9._-]{3,64}$/', $user)) {
-                return ['err', 'Utilizador inválido (3–64 caracteres: letras, números, . _ -).'];
+                return ['err', 'Invalid username (3–64 characters: letters, digits, . _ -).'];
             }
             if (val('SELECT COUNT(*) FROM clients WHERE username = ?', [$user])) {
-                return ['err', 'Esse utilizador já existe.'];
+                return ['err', 'That username already exists.'];
             }
             $pass = bin2hex(random_bytes(16));
-            q('INSERT INTO clients (name, username, password_hash, created_at) VALUES (?, ?, ?, ?)',
-                [trim((string) ($_POST['name'] ?? '')) ?: $user, $user, password_hash($pass, PASSWORD_DEFAULT), time()]);
-            return ['ok', 'Cliente criado. Utilizador <code>' . h($user) . '</code>, palavra-passe <code>'
-                . h($pass) . '</code> — guarde-a agora, não volta a ser mostrada.'];
+            q('INSERT INTO clients (name, username, password_hash, ttl_seconds, created_at) VALUES (?, ?, ?, ?, ?)',
+                [trim((string) ($_POST['name'] ?? '')) ?: $user, $user, password_hash($pass, PASSWORD_DEFAULT),
+                    (int) config()['message_ttl_seconds'], time()]);
+            return ['ok', 'Client created. Username <code>' . h($user) . '</code>, password <code>'
+                . h($pass) . '</code> — copy it now, it is not shown again.'];
+        case 'client_save':
+            [$v, $error] = posted_limits(true);
+            if ($error !== null) {
+                return ['err', h($error)];
+            }
+            $name = trim((string) ($_POST['name'] ?? ''));
+            if ($name === '') {
+                return ['err', 'The client needs a name.'];
+            }
+            $v['name'] = mb_substr($name, 0, 100);
+            save_row('clients', $id, $v);
+            return ['ok', 'Client saved.'];
         case 'client_reset':
             $pass = bin2hex(random_bytes(16));
             q('UPDATE clients SET password_hash = ? WHERE id = ?', [password_hash($pass, PASSWORD_DEFAULT), $id]);
-            return ['ok', 'Nova palavra-passe: <code>' . h($pass) . '</code> — guarde-a agora.'];
+            return ['ok', 'New password: <code>' . h($pass) . '</code> — copy it now, it is not shown again.'];
         case 'client_toggle':
             q('UPDATE clients SET active = 1 - active WHERE id = ?', [$id]);
             return null;
@@ -124,10 +222,10 @@ function admin_action(string $action): ?array
             }
             $client = row('SELECT id FROM clients ORDER BY id LIMIT 1');
             if ($client === null) {
-                return ['err', 'Crie primeiro um cliente.'];
+                return ['err', 'Create a client first.'];
             }
             enqueue((int) $client['id'], $numbers[0], (string) $_POST['text'], 'admin', '', '', 0);
-            return ['ok', 'Mensagem de teste na fila.'];
+            return ['ok', 'Test message queued.'];
         case 'cancel':
             $m = row("SELECT * FROM messages WHERE id = ? AND status IN ('queued', 'leased')", [$id]);
             if ($m !== null) {
@@ -135,117 +233,215 @@ function admin_action(string $action): ?array
             }
             return null;
     }
-    return ['err', 'Ação desconhecida.'];
+    return ['err', 'Unknown action.'];
+}
+
+function csrf_field(): string
+{
+    return '<input type="hidden" name="csrf" value="' . h($_SESSION['csrf']) . '">';
 }
 
 function form(string $self, string $action, string $label, array $hidden = [], string $class = ''): string
 {
-    $f = '<form method="post" action="' . h($self) . '" class="inline"><input type="hidden" name="csrf" value="'
-        . h($_SESSION['csrf']) . '"><input type="hidden" name="action" value="' . h($action) . '">';
+    $f = '<form method="post" action="' . h($self) . '" class="inline">' . csrf_field()
+        . '<input type="hidden" name="action" value="' . h($action) . '">'
+        . '<input type="hidden" name="back" value="' . h($_SERVER['REQUEST_URI'] ?? $self) . '">';
     foreach ($hidden as $k => $v) {
-        $f .= '<input type="hidden" name="' . h($k) . '" value="' . h((string) $v) . '">';
+        $f .= '<input type="hidden" name="' . h($k) . '" value="' . h($v) . '">';
     }
     return $f . '<button class="' . h($class) . '">' . h($label) . '</button></form>';
 }
 
-function dashboard(string $self, array $flash): string
+function flash_html(?array $flash): string
 {
-    $csrf = '<input type="hidden" name="csrf" value="' . h($_SESSION['csrf']) . '">';
-    $html = '<header><h1>LG-smsBridge</h1>' . form($self, 'logout', 'Sair', [], 'link') . '</header>';
-    if ($flash) {
-        $html .= '<p class="' . $flash[0] . '">' . $flash[1] . '</p>';
+    return $flash ? '<p class="' . ($flash[0] === 'ok' ? 'ok' : 'err') . '">' . $flash[1] . '</p>' : '';
+}
+
+/** Short description of a client's or phone's limits. */
+function limits_summary(array $r, bool $withTtl): string
+{
+    $parts = [];
+    foreach (LIMIT_LABELS as $f => [, $unit]) {
+        if ((int) $r[$f] > 0) {
+            $parts[] = (int) $r[$f] . $unit;
+        }
     }
+    if ((int) $r['min_interval'] > 0) {
+        $parts[] = (int) $r['min_interval'] . ' s gap';
+    }
+    if ($r['window_start'] !== '' && $r['window_end'] !== '') {
+        $parts[] = h($r['window_start']) . '–' . h($r['window_end']);
+    }
+    if ($withTtl) {
+        $parts[] = (int) $r['ttl_seconds'] > 0 ? 'expires ' . duration((int) $r['ttl_seconds']) : 'never expires';
+    }
+    return $parts ? implode(' · ', $parts) : 'no limits';
+}
+
+function duration(int $s): string
+{
+    return match (true) {
+        $s % 86400 === 0 => ($s / 86400) . ' d',
+        $s % 3600 === 0 => ($s / 3600) . ' h',
+        default => round($s / 60) . ' min',
+    };
+}
+
+/** Form fields for the limits, with the current usage beside each window. */
+function limit_fields(array $r, string $col, bool $withTtl): string
+{
+    $used = usage($col, (int) $r['id']);
+    $html = '<h3>Usage limits <small>0 = no limit</small></h3><div class="fields">';
+    foreach (LIMIT_LABELS as $f => [$label]) {
+        $html .= '<label>Messages in ' . $label . '<input type="number" min="0" name="' . $f . '" value="'
+            . (int) $r[$f] . '"><small>used now: ' . $used[$f] . '</small></label>';
+    }
+    $html .= '<label>Minimum gap (seconds)<input type="number" min="0" name="min_interval" value="'
+        . (int) $r['min_interval'] . '"></label>'
+        . '<label>Send from<input type="time" name="window_start" value="' . h($r['window_start']) . '"></label>'
+        . '<label>Send until<input type="time" name="window_end" value="' . h($r['window_end']) . '">'
+        . '<small>server time (' . h(config()['timezone']) . '); empty = any time</small></label>';
+    if ($withTtl) {
+        $html .= '<label>Message lifetime (minutes)<input type="number" min="0" name="ttl_minutes" value="'
+            . intdiv((int) $r['ttl_seconds'], 60) . '"><small>queued longer than this → expired; 0 = never</small></label>';
+    }
+    return $html . '</div><p class="muted">When a limit is reached, messages stay queued until it allows them again.</p>';
+}
+
+function dashboard(string $self, ?array $flash): string
+{
+    $html = '<header><h1>LG-smsBridge</h1>' . form($self, 'logout', 'Sign out', [], 'link') . '</header>'
+        . flash_html($flash);
 
     $counts = [];
     foreach (q('SELECT status, COUNT(*) AS n FROM messages GROUP BY status')->fetchAll() as $r) {
         $counts[$r['status']] = (int) $r['n'];
     }
     $html .= '<section class="stats">';
-    foreach (['queued' => 'Na fila', 'leased' => 'No telemóvel', 'sent' => 'Enviadas', 'delivered' => 'Entregues',
-                 'failed' => 'Falhadas', 'expired' => 'Expiradas'] as $k => $label) {
+    foreach (['queued' => 'Queued', 'leased' => 'On phone', 'sent' => 'Sent', 'delivered' => 'Delivered',
+                 'failed' => 'Failed', 'expired' => 'Expired'] as $k => $label) {
         $html .= '<div><b>' . ($counts[$k] ?? 0) . '</b><span>' . $label . '</span></div>';
     }
     $html .= '</section>';
 
-    // Phones
-    $html .= '<section class="card"><h2>Telemóveis</h2><div class="tw"><table><tr><th>Nome</th><th>Último contacto</th>'
-        . '<th>Estado</th><th>App</th><th>24 h</th><th></th></tr>';
-    $poll = config()['poll_seconds'];
-    foreach (q('SELECT * FROM devices ORDER BY id')->fetchAll() as $d) {
-        $seen = $d['last_seen_at'] === null ? null : (int) $d['last_seen_at'];
-        $online = $seen !== null && time() - $seen < max(60, $poll * 6);
-        $sent = val('SELECT COUNT(*) FROM messages WHERE device_id = ? AND sent_at > ?', [$d['id'], time() - 86400]);
-        $html .= '<tr><td>' . h($d['name']) . '</td><td><span class="dot ' . ($online ? 'on' : 'off') . '"></span>'
-            . when($seen) . '</td><td>' . h($d['info']) . '</td><td>' . h($d['app_version']) . '</td><td>'
-            . $sent . '/' . config()['daily_cap'] . '</td><td class="actions">'
-            . form($self, 'device_toggle', $d['active'] ? 'Suspender' : 'Reativar', ['id' => $d['id']])
-            . form($self, 'device_delete', 'Remover', ['id' => $d['id']], 'danger') . '</td></tr>';
-    }
-    $html .= '</table></div>' . form($self, 'pair', 'Emparelhar um telemóvel') . '</section>';
+    // Test
+    $html .= '<section class="card"><h2>Send a test</h2><form method="post" class="row">' . csrf_field()
+        . '<input type="hidden" name="action" value="test"><input class="phone" name="to" type="tel" placeholder="+1…" required>'
+        . '<input class="grow" name="text" placeholder="Text" value="LG-smsBridge test" required><button class="go">Queue</button></form></section>';
 
     // Clients
-    $html .= '<section class="card"><h2>Clientes</h2><div class="tw"><table><tr><th>Nome</th><th>Utilizador</th><th>Estado</th><th></th></tr>';
-    foreach (q('SELECT * FROM clients ORDER BY id')->fetchAll() as $c) {
-        $html .= '<tr><td>' . h($c['name']) . '</td><td><code>' . h($c['username']) . '</code></td><td>'
-            . ($c['active'] ? 'ativo' : 'suspenso') . '</td><td class="actions">'
-            . form($self, 'client_reset', 'Nova palavra-passe', ['id' => $c['id']])
-            . form($self, 'client_toggle', $c['active'] ? 'Suspender' : 'Reativar', ['id' => $c['id']]) . '</td></tr>';
+    $html .= '<section class="card"><h2>Clients</h2><div class="tw"><table><tr><th>Name</th><th>Username</th>'
+        . '<th>Limits</th><th>Queued</th><th></th></tr>';
+    foreach (q('SELECT * FROM clients ORDER BY LOWER(name), id')->fetchAll() as $c) {
+        $queued = val("SELECT COUNT(*) FROM messages WHERE client_id = ? AND status = 'queued'", [$c['id']]);
+        $html .= '<tr><td>' . h($c['name']) . (!$c['active'] ? '<small class="sub">suspended</small>' : '')
+            . '</td><td><code>' . h($c['username']) . '</code></td><td class="lim">' . limits_summary($c, true)
+            . '</td><td>' . (int) $queued . '</td><td class="actions"><a class="btn" href="'
+            . h(client_url($self, $c)) . '">Edit</a>'
+            . form($self, 'client_toggle', $c['active'] ? 'Suspend' : 'Resume', ['id' => $c['id']], $c['active'] ? 'danger' : '') . '</td></tr>';
     }
-    $html .= '</table></div><form method="post" class="row">' . $csrf . '<input type="hidden" name="action" value="client_add">'
-        . '<input name="name" placeholder="Nome (ex.: My app)"><input name="username" placeholder="utilizador" required>'
-        . '<button>Criar cliente</button></form></section>';
+    $html .= '</table></div><form method="post" class="row">' . csrf_field() . '<input type="hidden" name="action" value="client_add">'
+        . '<input name="name" placeholder="Name (e.g. My app)"><input name="username" placeholder="username" required>'
+        . '<button>Create client</button></form></section>';
 
-    // Test
-    $html .= '<section class="card"><h2>Enviar teste</h2><form method="post" class="row">' . $csrf
-        . '<input type="hidden" name="action" value="test"><input name="to" placeholder="+351…" required>'
-        . '<input name="text" placeholder="Texto" value="Teste lg-smsbridge" required><button>Pôr na fila</button></form></section>';
+    // Phones
+    $html .= '<section class="card"><h2>Phones</h2><div class="tw"><table><tr><th>Name</th><th>Last contact</th>'
+        . '<th class="opt">Status</th><th class="opt">App</th><th>Limits</th><th>24 h</th><th></th></tr>';
+    $poll = config()['poll_seconds'];
+    foreach (q("SELECT * FROM devices ORDER BY LOWER(CASE WHEN alias <> '' THEN alias ELSE name END), id")->fetchAll() as $d) {
+        $seen = $d['last_seen_at'];
+        $online = $seen !== null && time() - (int) $seen < max(60, $poll * 6);
+        $html .= '<tr><td>' . h(device_label($d)) . ($d['alias'] !== '' ? '<small class="sub">' . h($d['name']) . '</small>' : '')
+            . (!$d['active'] ? '<small class="sub">suspended</small>' : '')
+            . '</td><td class="nowrap"><span class="dot ' . ($online ? 'on' : 'off') . '"></span>' . when($seen)
+            . '</td><td class="opt">' . h($d['info']) . '</td><td class="opt">' . h($d['app_version']) . '</td><td class="lim">'
+            . limits_summary($d, false) . '</td><td>' . usage('device_id', (int) $d['id'])['limit_day']
+            . '</td><td class="actions"><a class="btn" href="' . h(device_url($self, $d)) . '">Edit</a>'
+            . form($self, 'device_toggle', $d['active'] ? 'Suspend' : 'Resume', ['id' => $d['id']], $d['active'] ? 'danger' : '') . '</td></tr>';
+    }
+    $html .= '</table></div>' . form($self, 'pair', 'Pair a phone') . '</section>';
 
     // Messages
-    $rows = q('SELECT m.*, c.username, d.name AS device FROM messages m LEFT JOIN clients c ON c.id = m.client_id
-               LEFT JOIN devices d ON d.id = m.device_id ORDER BY m.id DESC LIMIT 20')->fetchAll();
-    return $html . '<section class="card"><div class="head"><h2>Últimas mensagens</h2><a href="' . h($self)
-        . '?view=history">Ver histórico →</a></div>' . messages_table($self, $rows, false) . '</section>';
+    $rows = q('SELECT m.*, c.username, d.name AS device, d.alias AS device_alias FROM messages m
+               LEFT JOIN clients c ON c.id = m.client_id LEFT JOIN devices d ON d.id = m.device_id
+               ORDER BY m.id DESC LIMIT 20')->fetchAll();
+    return $html . '<section class="card"><div class="head"><h2>Latest messages</h2><a href="' . h("$self/history") . '">View history →</a></div>' . messages_table($self, $rows, false) . '</section>';
 }
 
-const STATUS_LABELS = ['queued' => 'na fila', 'leased' => 'no telemóvel', 'sent' => 'enviada', 'delivered' => 'entregue',
-    'undelivered' => 'não entregue', 'failed' => 'falhou', 'expired' => 'expirou'];
+function client_page(string $self, array $c, ?array $flash): string
+{
+    return '<header><h1>LG-smsBridge</h1><a href="' . h($self) . '">← Dashboard</a></header>' . flash_html($flash)
+        . '<section class="card"><h2>Client: ' . h($c['name']) . '</h2>'
+        . '<form method="post" action="' . h($self) . '">' . csrf_field()
+        . '<input type="hidden" name="action" value="client_save"><input type="hidden" name="id" value="' . (int) $c['id'] . '">'
+        . '<input type="hidden" name="back" value="' . h(client_url($self, $c)) . '">'
+        . '<div class="fields"><label>Name<input name="name" value="' . h($c['name']) . '" required></label>'
+        . '<label>Username<input value="' . h($c['username']) . '" disabled></label>'
+        . '<label>Status<input value="' . ($c['active'] ? 'active' : 'suspended') . '" disabled></label></div>'
+        . limit_fields($c, 'client_id', true)
+        . '<button>Save</button></form></section>'
+        . '<section class="card"><h2>Access</h2><p class="muted">The client signs in with its username and password '
+        . '(Kannel <code>username</code>/<code>password</code>, or HTTP Basic on the JSON API).</p><div class="actions">'
+        . form($self, 'client_reset', 'New password', ['id' => $c['id']])
+        . form($self, 'client_toggle', $c['active'] ? 'Suspend' : 'Resume', ['id' => $c['id']], $c['active'] ? 'danger' : '') . '</div></section>';
+}
+
+function device_page(string $self, array $d, ?array $flash): string
+{
+    return '<header><h1>LG-smsBridge</h1><a href="' . h($self) . '">← Dashboard</a></header>' . flash_html($flash)
+        . '<section class="card"><h2>Phone: ' . h(device_label($d)) . '</h2>'
+        . '<form method="post" action="' . h($self) . '">' . csrf_field()
+        . '<input type="hidden" name="action" value="device_save"><input type="hidden" name="id" value="' . (int) $d['id'] . '">'
+        . '<input type="hidden" name="back" value="' . h(device_url($self, $d)) . '">'
+        . '<div class="fields"><label>Alias<input name="alias" value="' . h($d['alias']) . '" placeholder="' . h($d['name'])
+        . '"><small>shown instead of the phone\'s own name; empty = use the phone\'s name</small></label>'
+        . '<label>Name set on the phone<input value="' . h($d['name']) . '" disabled></label>'
+        . '<label>Device key<input value="' . h($d['device_key'] ?: '—') . '" disabled><small>identifies the phone when it pairs again</small></label>'
+        . '<label>App · last contact<input value="' . h($d['app_version'] . ' · ' . when($d['last_seen_at'])) . '" disabled></label></div>'
+        . limit_fields($d, 'device_id', false)
+        . '<button>Save</button></form></section>'
+        . '<section class="card"><h2>Phone</h2><div class="actions">'
+        . form($self, 'device_toggle', $d['active'] ? 'Suspend' : 'Resume', ['id' => $d['id']], $d['active'] ? 'danger' : '')
+        . form($self, 'device_delete', 'Remove', ['id' => $d['id']], 'danger')
+        . '</div><p class="muted">A removed phone needs a new pairing code. If it pairs again, it gets its alias and limits back.</p></section>';
+}
 
 function messages_table(string $self, array $rows, bool $full): string
 {
     $showText = $full && config()['keep_text'];
-    $html = '<div class="tw"><table><tr><th>Criada</th><th>Para</th><th>Cliente</th>'
-        . ($full ? '<th class="opt">Telemóvel</th>' : '') . '<th class="opt">Partes</th><th>Estado</th><th class="opt">Tent.</th>'
-        . ($full ? '<th>Envio</th>' : '') . ($showText ? '<th>Texto</th>' : '')
-        . '<th>Erro</th><th></th></tr>';
+    $html = '<div class="tw"><table><tr><th>Created</th><th>To</th><th>Client</th>'
+        . ($full ? '<th class="opt">Phone</th>' : '') . '<th class="opt">Parts</th><th>Status</th><th class="opt">Tries</th>'
+        . ($full ? '<th>Sent</th>' : '') . ($showText ? '<th>Text</th>' : '')
+        . '<th>Error</th><th></th></tr>';
     if (!$rows) {
-        $html .= '<tr><td colspan="12" class="empty">Sem mensagens.</td></tr>';
+        $html .= '<tr><td colspan="12" class="empty">No messages.</td></tr>';
     }
     foreach ($rows as $m) {
-        $at = fn(mixed $t) => $t === null ? '—' : date('d/m H:i', (int) $t);
+        $phone = ($m['device_alias'] ?? '') !== '' ? $m['device_alias'] : ($m['device'] ?? null);
         $html .= '<tr><td class="nowrap" title="' . date('Y-m-d H:i:s', (int) $m['created_at']) . '">'
-            . ($full ? $at($m['created_at']) : when((int) $m['created_at'])) . '</td><td class="nowrap">'
+            . ($full ? fmt_time($m['created_at']) : when($m['created_at'])) . '</td><td class="nowrap">'
             . h($m['to_number']) . '</td><td>' . h($m['username']) . '</td>'
-            . ($full ? '<td class="opt">' . h($m['device'] ?? '—') . '</td>' : '')
+            . ($full ? '<td class="opt">' . h($phone ?? '—') . '</td>' : '')
             . '<td class="opt">' . (int) $m['parts'] . '</td><td><span class="st ' . h($m['status']) . '">'
             . h(STATUS_LABELS[$m['status']] ?? $m['status']) . '</span></td><td class="opt">' . (int) $m['attempts'] . '</td>'
-            . ($full ? '<td class="nowrap">' . $at($m['sent_at'])
-                . ($m['delivered_at'] !== null ? '<br><small>entregue ' . date('H:i', (int) $m['delivered_at']) . '</small>' : '')
+            . ($full ? '<td class="nowrap">' . fmt_time($m['sent_at'])
+                . ($m['delivered_at'] !== null ? '<small class="sub">delivered ' . date('g:i A', (int) $m['delivered_at']) . '</small>' : '')
                 . '</td>' : '')
             . ($showText ? '<td>' . h($m['text'] ?? '') . '</td>' : '')
             . '<td class="errtxt">' . str_replace('_', '_<wbr>', h($m['error'])) . '</td><td>'
-            . (in_array($m['status'], ['queued', 'leased'], true) ? form($self, 'cancel', 'Cancelar', ['id' => $m['id']], 'link') : '')
+            . (in_array($m['status'], ['queued', 'leased'], true) ? form($self, 'cancel', 'Cancel', ['id' => $m['id']], 'link') : '')
             . '</td></tr>';
     }
     return $html . '</table></div>';
 }
 
 /** Full message history with filters and pages. */
-function history(string $self): string
+function history(string $self, ?array $flash): string
 {
     $f = [
         'status' => (string) ($_GET['status'] ?? ''),
         'to' => trim((string) ($_GET['to'] ?? '')),
-        'client' => (int) ($_GET['client'] ?? 0),
+        'client' => strtolower(trim((string) ($_GET['client'] ?? ''))),
         'from' => (string) ($_GET['from'] ?? ''),
         'until' => (string) ($_GET['until'] ?? ''),
     ];
@@ -259,8 +455,8 @@ function history(string $self): string
         $where[] = 'm.to_number LIKE ?';
         $params[] = '%' . preg_replace('/[^0-9+]/', '', $f['to']) . '%';
     }
-    if ($f['client'] > 0) {
-        $where[] = 'm.client_id = ?';
+    if ($f['client'] !== '') {
+        $where[] = 'm.client_id = (SELECT id FROM clients WHERE username = ?)';
         $params[] = $f['client'];
     }
     if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $f['from'])) {
@@ -276,44 +472,44 @@ function history(string $self): string
     $per = 50;
     $pages = max(1, (int) ceil($total / $per));
     $page = min(max(1, (int) ($_GET['page'] ?? 1)), $pages);
-    $rows = q('SELECT m.*, c.username, d.name AS device FROM messages m LEFT JOIN clients c ON c.id = m.client_id
-               LEFT JOIN devices d ON d.id = m.device_id' . $sqlWhere . ' ORDER BY m.id DESC LIMIT ' . $per
-        . ' OFFSET ' . (($page - 1) * $per), $params)->fetchAll();
+    $rows = q('SELECT m.*, c.username, d.name AS device, d.alias AS device_alias FROM messages m
+               LEFT JOIN clients c ON c.id = m.client_id LEFT JOIN devices d ON d.id = m.device_id' . $sqlWhere
+        . ' ORDER BY m.id DESC LIMIT ' . $per . ' OFFSET ' . (($page - 1) * $per), $params)->fetchAll();
 
     $opt = fn(string $v, string $label, string $cur) => '<option value="' . h($v) . '"' . ($v === $cur ? ' selected' : '')
         . '>' . h($label) . '</option>';
-    $status = $opt('', 'Todos os estados', $f['status']);
+    $status = $opt('', 'All statuses', $f['status']);
     foreach (STATUS_LABELS as $k => $label) {
         $status .= $opt($k, $label, $f['status']);
     }
-    $clients = $opt('0', 'Todos os clientes', (string) $f['client']);
-    foreach (q('SELECT id, name FROM clients ORDER BY name')->fetchAll() as $c) {
-        $clients .= $opt((string) $c['id'], $c['name'], (string) $f['client']);
+    $clients = $opt('', 'All clients', $f['client']);
+    foreach (q('SELECT username, name FROM clients ORDER BY LOWER(name), id')->fetchAll() as $c) {
+        $clients .= $opt($c['username'], $c['name'], $f['client']);
     }
+    $query = array_filter($f, fn($v) => $v !== '');
+    $here = "$self/history";
 
-    $html = '<header><h1>LG-smsBridge</h1><a href="' . h($self) . '">← Painel</a></header>'
-        . '<section class="card"><div class="head"><h2>Histórico</h2><a class="btn" href="'
-        . h($self . '?' . http_build_query(array_filter(['view' => 'history'] + $f + ['page' => $page],
-            fn($v) => $v !== '' && $v !== 0)))
-        . '" title="Recarregar a tabela com os mesmos filtros">↻ Atualizar</a></div><form method="get" action="' . h($self) . '" class="filters">'
-        . '<input type="hidden" name="view" value="history">'
-        . '<label>Estado<select name="status">' . $status . '</select></label>'
-        . '<label>Número<input name="to" value="' . h($f['to']) . '" placeholder="+351…"></label>'
-        . '<label>Cliente<select name="client">' . $clients . '</select></label>'
-        . '<label>De<input type="date" name="from" value="' . h($f['from']) . '"></label>'
-        . '<label>Até<input type="date" name="until" value="' . h($f['until']) . '"></label>'
-        . '<div class="fbtn"><button>Filtrar</button><a href="' . h($self) . '?view=history">Limpar</a></div></form>'
-        . '<p class="muted">' . $total . ' mensage' . ($total === 1 ? 'm' : 'ns')
-        . ($total > $per ? " · página $page de $pages" : '')
-        . (config()['keep_text'] ? '' : ' · o texto das mensagens não é guardado') . ' · guardadas '
-        . (int) config()['retention_days'] . ' dias</p>'
+    $html = '<header><h1>LG-smsBridge</h1><a href="' . h($self) . '">← Dashboard</a></header>' . flash_html($flash)
+        . '<section class="card"><div class="head"><h2>History</h2><a class="btn" href="'
+        . h($here . '?' . http_build_query($query + ['page' => $page]))
+        . '" title="Reload the table with the same filters">↻ Refresh</a></div>'
+        . '<form method="get" action="' . h($here) . '" class="filters">'
+        . '<label>Status<select name="status">' . $status . '</select></label>'
+        . '<label>Number<input name="to" value="' . h($f['to']) . '" placeholder="+1…"></label>'
+        . '<label>Client<select name="client">' . $clients . '</select></label>'
+        . '<label>From<input type="date" name="from" value="' . h($f['from']) . '"></label>'
+        . '<label>Until<input type="date" name="until" value="' . h($f['until']) . '"></label>'
+        . '<div class="fbtn"><button>Filter</button><a href="' . h("$self/history") . '">Clear</a></div></form>'
+        . '<p class="muted">' . $total . ' message' . ($total === 1 ? '' : 's')
+        . ($total > $per ? " · page $page of $pages" : '')
+        . (config()['keep_text'] ? '' : ' · message text is not stored') . ' · kept for '
+        . (int) config()['retention_days'] . ' days</p>'
         . messages_table($self, $rows, true);
 
     if ($pages > 1) {
-        $q = array_filter(['view' => 'history'] + $f, fn($v) => $v !== '' && $v !== 0);
-        $link = fn(int $p, string $label) => '<a href="' . h($self . '?' . http_build_query($q + ['page' => $p])) . '">' . $label . '</a>';
-        $html .= '<nav class="pager">' . ($page > 1 ? $link($page - 1, '← Anteriores') : '<span></span>')
-            . ($page < $pages ? $link($page + 1, 'Seguintes →') : '<span></span>') . '</nav>';
+        $link = fn(int $p, string $label) => '<a href="' . h($here . '?' . http_build_query($query + ['page' => $p])) . '">' . $label . '</a>';
+        $html .= '<nav class="pager">' . ($page > 1 ? $link($page - 1, '← Newer') : '<span></span>')
+            . ($page < $pages ? $link($page + 1, 'Older →') : '<span></span>') . '</nav>';
     }
     return $html . '</section>';
 }
@@ -321,25 +517,39 @@ function history(string $self): string
 function page(string $title, string $body): void
 {
     header('Content-Type: text/html; charset=utf-8');
-    echo '<!doctype html><html lang="pt"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+    echo '<!doctype html><html lang="en-US"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
         . '<meta name="robots" content="noindex"><title>' . h($title) . '</title><style>'
         . ':root{--fg:#1d2430;--mut:#667085;--bd:#e4e7ec;--bg:#f6f7f9;--ac:#2554c7;--ok:#127a3e;--err:#b42318}'
         . '*{box-sizing:border-box}body{margin:0;font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--fg);background:var(--bg)}'
         . 'main{max-width:1000px;margin:0 auto;padding:24px 16px}header{display:flex;justify-content:space-between;align-items:center}'
-        . 'h1{font-size:20px;margin:0}h2{font-size:16px;margin:0 0 12px}.card{background:#fff;border:1px solid var(--bd);border-radius:10px;padding:16px;margin:16px 0}'
-        . '.narrow{max-width:360px;margin:15vh auto}table{width:100%;border-collapse:collapse;margin-bottom:12px;font-size:14px}'
-        . 'th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--bd);vertical-align:middle}th{white-space:nowrap}.tw{overflow-x:auto;margin-bottom:12px}.tw table{margin:0}td.nowrap{white-space:nowrap;overflow-wrap:normal}td.errtxt{font-size:12px;color:var(--mut);min-width:14ch;overflow-wrap:anywhere}th{color:var(--mut);font-weight:500}'
-        . 'input{font:inherit;padding:7px 10px;border:1px solid var(--bd);border-radius:6px;min-width:0}label{display:grid;gap:4px;margin-bottom:12px}'
+        . 'a{color:var(--ac);text-decoration:none}h1{font-size:20px;margin:0}h2{font-size:16px;margin:0 0 12px}'
+        . 'h3{font-size:14px;margin:16px 0 8px}h3 small{color:var(--mut);font-weight:400;margin-left:6px}'
+        . '.card{background:#fff;border:1px solid var(--bd);border-radius:10px;padding:16px;margin:16px 0}.narrow{max-width:360px;margin:15vh auto}'
+        . 'table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--bd);vertical-align:middle}'
+        . 'th{white-space:nowrap;color:var(--mut);font-weight:500}.tw{overflow-x:auto;margin-bottom:12px}td.nowrap{white-space:nowrap}'
+        . 'td.errtxt{font-size:12px;color:var(--mut);min-width:14ch;overflow-wrap:anywhere}td.lim{font-size:13px;color:var(--mut)}'
+        . 'td.empty{color:var(--mut);text-align:center;padding:16px}small.sub{display:block;font-size:12px;color:var(--mut)}'
+        . 'input,select{font:inherit;padding:7px 10px;border:1px solid var(--bd);border-radius:6px;min-width:0;background:#fff;color:var(--fg)}'
+        . 'input:disabled{background:var(--bg);color:var(--mut)}label{display:grid;gap:4px;margin-bottom:12px;font-size:14px;align-content:start}'
+        . 'label small{color:var(--mut);font-size:12px}'
         . 'button{font:inherit;padding:7px 14px;border:0;border-radius:6px;background:var(--ac);color:#fff;cursor:pointer}'
-        . 'button.danger{background:var(--err)}button.link{background:none;color:var(--ac);padding:0}form.inline{display:inline}'
-        . '.actions form{display:inline-block;margin:2px 0}.actions form+form{margin-left:6px}.actions button{padding:4px 10px;font-size:13px}'
-        . '.row{display:flex;gap:8px;flex-wrap:wrap}.row input{flex:1}.ok,.err{padding:10px 14px;border-radius:8px}'
-        . '.ok{background:#e7f6ec;color:var(--ok)}.err{background:#fdecea;color:var(--err)}code.big{font-size:22px;letter-spacing:2px}'
+        . 'button.danger{background:var(--err)}button.go{background:var(--ok)}button.link{background:none;color:var(--ac);padding:0}form.inline{display:inline}'
+        . 'a.btn{display:inline-block;padding:5px 12px;border:1px solid var(--ac);border-radius:6px;font-size:14px}a.btn:hover{background:#e8eefc}'
+        . '.actions{white-space:normal}.actions>*{display:inline-block;margin:2px 6px 2px 0}.actions button,.actions a.btn{padding:4px 10px;font-size:13px}'
+        . '.row{display:flex;gap:8px;flex-wrap:wrap}.row input{flex:1 1 10em}.row input.phone{flex:0 1 11em}.row input.grow{flex:1 1 14em}'
+        . '.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:4px 14px}'
+        . '.ok,.err{padding:10px 14px;border-radius:8px}.ok{background:#e7f6ec;color:var(--ok)}.err{background:#fdecea;color:var(--err)}'
+        . 'code.big{font-size:22px;letter-spacing:2px}'
         . '.stats{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin-top:16px}.stats div{background:#fff;border:1px solid var(--bd);border-radius:10px;padding:10px;text-align:center}'
         . '.stats b{display:block;font-size:22px}.stats span{color:var(--mut);font-size:13px}'
         . '.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}.dot.on{background:var(--ok)}.dot.off{background:#c4c9d2}'
-        . '.st{padding:2px 8px;border-radius:10px;font-size:12px;background:#eef0f3}.st.delivered,.st.sent{background:#e7f6ec;color:var(--ok)}'
+        . '.st{padding:2px 8px;border-radius:10px;font-size:12px;background:#eef0f3;white-space:nowrap}.st.delivered,.st.sent{background:#e7f6ec;color:var(--ok)}'
         . '.st.failed,.st.expired,.st.undelivered{background:#fdecea;color:var(--err)}.st.leased{background:#e8eefc;color:var(--ac)}'
-        . '.head{display:flex;justify-content:space-between;align-items:baseline}a.btn{padding:5px 12px;border:1px solid var(--ac);border-radius:6px;font-size:14px}a.btn:hover{background:#e8eefc}.head h2{margin-bottom:12px}a{color:var(--ac);text-decoration:none}.filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px 12px;align-items:end;margin-bottom:8px}.filters label{margin:0;font-size:13px;color:var(--mut)}.filters input,.filters select{width:100%;height:36px;box-sizing:border-box}.fbtn{height:36px}select{font:inherit;padding:7px 8px;border:1px solid var(--bd);border-radius:6px;background:#fff;color:var(--fg)}.fbtn{display:flex;gap:12px;align-items:center}.muted{color:var(--mut);font-size:13px;margin:4px 0 8px}.pager{display:flex;justify-content:space-between}td.empty{color:var(--mut);text-align:center;padding:16px}@media(max-width:700px){.opt{display:none}.stats{grid-template-columns:repeat(3,1fr)}th,td{padding:6px 4px}.card{padding:14px 12px}}'
+        . '.head{display:flex;justify-content:space-between;align-items:baseline}.head h2{margin-bottom:12px}'
+        . '.filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px 12px;align-items:end;margin-bottom:8px}'
+        . '.filters label{margin:0;font-size:13px;color:var(--mut)}.filters input,.filters select{width:100%;height:36px}'
+        . '.fbtn{display:flex;gap:12px;align-items:center;height:36px}.muted{color:var(--mut);font-size:13px;margin:4px 0 8px}'
+        . '.pager{display:flex;justify-content:space-between}'
+        . '@media(max-width:700px){.opt{display:none}.stats{grid-template-columns:repeat(3,1fr)}th,td{padding:6px 4px}.card{padding:14px 12px}}'
         . '</style></head><body><main>' . $body . '</main></body></html>';
 }

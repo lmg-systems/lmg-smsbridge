@@ -11,14 +11,16 @@ return [
     // php bin/hash-password.php
     'admin_password_hash' => '',
 
-    // Sending limits per phone — protect the SIM from the operator's fair-use rules.
+    // Starting limits for new phones (then edited per phone in the admin page) —
+    // they protect the SIM from the operator's fair-use rules.
     'min_interval_seconds' => 10,
     'daily_cap' => 200,
+    // Starting message lifetime for new clients, in seconds (0 = never expires).
+    // 'message_ttl_seconds' => 3600,
 
     // 'poll_seconds' => 5,
     // 'lease_seconds' => 120,
     // 'max_attempts' => 3,
-    // 'message_ttl_seconds' => 3600,
     // 'keep_text' => false,
     // 'retention_days' => 30,
 ];

@@ -142,6 +142,56 @@ try {
     [, , $j] = http('POST', "$base/device/v1/next", [], $tok);
     check($j['message'] === null && $j['retry_after'] >= 60, 'daily cap (3 sent in 24 h) → wait');
 
+    echo "Second phone, names and client limits\n";
+    $code2 = new_pairing_code();
+    [$c, , $j] = http('POST', "$base/device/v1/pair", ['code' => $code2, 'name' => 'Phone 2', 'device_key' => 'key-2']);
+    $d2 = (int) $j['device_id'];
+    $tok2 = ['Authorization: Bearer ' . $j['token']];
+    check($c === 200 && val('SELECT device_key FROM devices WHERE id = ?', [$d2]) === 'key-2', 'pair stores the device key');
+    [$c, , $j] = http('POST', "$base/device/v1/hello", ['name' => 'Renamed', 'app_version' => '0.2.0'], $tok2);
+    check($c === 200 && $j['name'] === 'Renamed' && val('SELECT name FROM devices WHERE id = ?', [$d2]) === 'Renamed',
+        'hello updates the phone name');
+    check(val('SELECT slug FROM devices WHERE id = ?', [$d2]) === 'renamed'
+        && val('SELECT slug FROM devices WHERE id = 1') === 'teste', 'phones get slugs from their names');
+    [, , $j] = http('POST', "$base/device/v1/next", [], $tok2);            // drains the message left by the cap test
+    http('POST', "$base/device/v1/messages/{$j['message']['id']}/status", ['status' => 'sent'], $tok2);
+
+    $used = (int) val("SELECT COUNT(*) FROM messages WHERE client_id = 1 AND taken_at > ? AND status IN ('leased','sent','delivered','undelivered')", [time() - 3600]);
+    q('UPDATE clients SET limit_hour = ? WHERE id = 1', [$used]);
+    $held = enqueue(1, '+351910000009', 'held', '', '', '', 0);
+    [, , $j] = http('POST', "$base/device/v1/next", [], $tok2);
+    check($j['message'] === null && val('SELECT status FROM messages WHERE uid = ?', [$held]) === 'queued',
+        'client over its hourly limit: message stays queued');
+    q('UPDATE clients SET limit_hour = 0, min_interval = 3600, last_taken_at = ? WHERE id = 1', [time()]);
+    [, , $j] = http('POST', "$base/device/v1/next", [], $tok2);
+    check($j['message'] === null, 'client minimum gap: message waits');
+    q('UPDATE clients SET min_interval = 0 WHERE id = 1');
+    $start = date('H:i', time() + 7200);
+    $end = date('H:i', time() + 10800);
+    q('UPDATE devices SET window_start = ?, window_end = ? WHERE id = ?', [$start, $end, $d2]);
+    [, , $j] = http('POST', "$base/device/v1/next", [], $tok2);
+    check($j['message'] === null && $j['retry_after'] === 60, 'phone outside its sending window: waits (asks again within 60 s)');
+    q("UPDATE devices SET window_start = '', window_end = '' WHERE id = ?", [$d2]);
+    [, , $j] = http('POST', "$base/device/v1/next", [], $tok2);
+    check(($j['message']['id'] ?? '') === $held, 'limits lifted: the held message goes out');
+    http('POST', "$base/device/v1/messages/$held/status", ['status' => 'sent'], $tok2);
+
+    q('UPDATE clients SET ttl_seconds = 60 WHERE id = 1');
+    $old = enqueue(1, '+351910000008', 'old', '', '', '', 0);
+    q('UPDATE messages SET created_at = ? WHERE uid = ?', [time() - 120, $old]);
+    q('UPDATE devices SET active = 0 WHERE id = ?', [$d2]);
+    http('POST', "$base/device/v1/next", [], $tok);                        // runs the housekeeping
+    check(val('SELECT status FROM messages WHERE uid = ?', [$old]) === 'expired', 'message older than the client lifetime expires');
+    q('UPDATE devices SET active = 1 WHERE id = ?', [$d2]);
+
+    q("UPDATE devices SET alias = 'Office phone', limit_hour = 7 WHERE id = ?", [$d2]);
+    $code3 = new_pairing_code();
+    [$c, , $j] = http('POST', "$base/device/v1/pair", ['code' => $code3, 'name' => 'Phone 2 again', 'device_key' => 'key-2']);
+    check($c === 200 && (int) $j['device_id'] === $d2 && $j['alias'] === 'Office phone'
+        && (int) val('SELECT limit_hour FROM devices WHERE id = ?', [$d2]) === 7, 'pairing again with the same key keeps alias and limits');
+    [$c] = http('POST', "$base/device/v1/next", [], $tok2);
+    check($c === 401, 'pairing again replaces the old token');
+
     echo "Callbacks\n";
     usleep(500000);
     $log = is_file($sink) ? file_get_contents($sink) : '';
@@ -172,15 +222,51 @@ try {
     [$c] = $admin('POST', "$base/admin", ['password' => 'admin-password-test']);
     check($c === 302, 'admin login redirects');
     [$c, $b] = $admin('GET', "$base/admin");
-    check(str_contains($b, 'Ver histórico'), 'dashboard links to the history');
-    [$c, $b] = $admin('GET', "$base/admin?view=history");
-    check($c === 200 && str_contains($b, '<h2>Histórico</h2>') && str_contains($b, '5 mensagens'), 'history lists all 5 messages');
-    [$c, $b] = $admin('GET', "$base/admin?view=history&status=failed");
-    check(str_contains($b, '1 mensagem ') && str_contains($b, 'RESULT_<wbr>ERROR_<wbr>NO_<wbr>SERVICE'), 'history filters by status');
-    [$c, $b] = $admin('GET', "$base/admin?view=history&to=913");
-    check(str_contains($b, '1 mensagem ') && str_contains($b, '+351913000000'), 'history filters by number');
-    [$c, $b] = $admin('GET', "$base/admin?view=history&from=2000-01-01&until=2000-01-02");
-    check(str_contains($b, '0 mensagens') && str_contains($b, 'Sem mensagens.'), 'history filters by dates');
+    check(str_contains($b, 'View history'), 'dashboard links to the history');
+    [$c, $b] = $admin('GET', "$base/admin/history");
+    check($c === 200 && str_contains($b, '<h2>History</h2>') && str_contains($b, '7 messages'), 'history lists all 7 messages');
+    [$c, $b] = $admin('GET', "$base/admin/history?status=failed");
+    check(str_contains($b, '1 message ') && str_contains($b, 'RESULT_<wbr>ERROR_<wbr>NO_<wbr>SERVICE'), 'history filters by status');
+    [$c, $b] = $admin('GET', "$base/admin/history?to=913");
+    check(str_contains($b, '1 message ') && str_contains($b, '+351913000000'), 'history filters by number');
+    [$c, $b] = $admin('GET', "$base/admin/clients/myapp");
+    preg_match('/name="csrf" value="([0-9a-f]+)"/', $b, $mm);
+    $form = ['csrf' => $mm[1] ?? '', 'action' => 'client_save', 'id' => 1, 'name' => 'MyApp', 'limit_hour' => 10,
+        'limit_day' => 100, 'limit_week' => 0, 'limit_month' => 1000, 'min_interval' => 5, 'window_start' => '08:00',
+        'window_end' => '22:00', 'ttl_minutes' => 90, 'back' => '/admin/clients/myapp'];
+    [$c] = $admin('POST', "$base/admin", $form);
+    $cl = row('SELECT * FROM clients WHERE id = 1');
+    check($c === 302 && (int) $cl['limit_hour'] === 10 && (int) $cl['limit_month'] === 1000 && (int) $cl['ttl_seconds'] === 5400
+        && $cl['window_start'] === '08:00', 'admin edits client limits');
+    [$c, $b] = $admin('GET', "$base/admin/clients/myapp");
+    check(str_contains($b, 'Client saved.') && str_contains($b, 'used now:'), 'client page shows the result and usage');
+    [$c] = $admin('POST', "$base/admin", ['window_end' => ''] + $form);
+    [$c, $b] = $admin('GET', "$base/admin/clients/myapp");
+    check(str_contains($b, 'needs both times'), 'half a sending window is refused');
+    [$c] = $admin('POST', "$base/admin", ['csrf' => $form['csrf'], 'action' => 'device_save', 'id' => $d2, 'alias' => 'Desk',
+        'limit_hour' => 0, 'limit_day' => 50, 'limit_week' => 0, 'limit_month' => 0, 'min_interval' => 2,
+        'window_start' => '', 'window_end' => '']);
+    check(val('SELECT alias FROM devices WHERE id = ?', [$d2]) === 'Desk'
+        && (int) val('SELECT limit_day FROM devices WHERE id = ?', [$d2]) === 50, 'admin edits phone alias and limits');
+    [$c, $b] = $admin('GET', "$base/admin");
+    check(str_contains($b, 'Desk') && str_contains($b, '10/h · 100/day · 1000/30 days · 5 s gap · 08:00–22:00 · expires 90 min'),
+        'dashboard shows aliases and limits');
+    check(str_contains($b, 'href="/admin/phones/desk"') && str_contains($b, 'href="/admin/clients/myapp"')
+        && !str_contains($b, 'id='), 'dashboard links use slugs, not ids');
+    q("INSERT INTO clients (name, username, password_hash, created_at) VALUES ('Acme', 'acme', 'x', ?)", [time()]);
+    [$c, $b] = $admin('GET', "$base/admin");
+    check(strpos($b, '<code>acme</code>') < strpos($b, '<code>myapp</code>')
+        && strpos($b, '>Desk<') < strpos($b, '>Teste<'), 'clients sorted by name, phones by alias');
+    [$c, $b] = $admin('GET', "$base/admin/phones/desk");
+    check($c === 200 && str_contains($b, '<h2>Phone: Desk</h2>'), 'phone page found by its slug');
+    [$c] = $admin('GET', "$base/admin/phones/office-phone");
+    check($c === 404, 'old phone slug gives 404 after the alias changed');
+    [$c, $b] = $admin('GET', "$base/admin/history?client=myapp");
+    check(str_contains($b, '7 messages'), 'history filters by client username');
+    [$c] = $admin('GET', "$base/admin/clients/nobody");
+    check($c === 404, 'unknown client gives 404');
+    [$c, $b] = $admin('GET', "$base/admin/history?from=2000-01-01&until=2000-01-02");
+    check(str_contains($b, '0 messages') && str_contains($b, 'No messages.'), 'history filters by dates');
 } finally {
     proc_terminate($srv);
     proc_terminate($sinkSrv);

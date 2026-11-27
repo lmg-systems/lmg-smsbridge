@@ -22,7 +22,7 @@ function enqueue(int $clientId, string $to, string $text, string $sender, string
     return $uid;
 }
 
-/** Returns leases that ran out to the queue, and expires messages nobody took. */
+/** Returns leases that ran out to the queue, and expires messages that waited longer than their client allows. */
 function housekeeping(): void
 {
     $cfg = config();
@@ -35,15 +35,79 @@ function housekeeping(): void
                WHERE id = ? AND status = 'leased'", [$m['id']]);
         }
     }
-    foreach (q("SELECT * FROM messages WHERE status = 'queued' AND created_at < ?",
-        [$now - $cfg['message_ttl_seconds']])->fetchAll() as $m) {
-        set_status($m, 'expired', 'no phone took the message in time');
+    foreach (q("SELECT m.* FROM messages m JOIN clients c ON c.id = m.client_id
+                WHERE m.status = 'queued' AND c.ttl_seconds > 0 AND m.created_at < ? - c.ttl_seconds",
+        [$now])->fetchAll() as $m) {
+        set_status($m, 'expired', 'not sent within the time allowed for this client');
     }
 }
 
+// --- Usage limits (clients and phones) ------------------------------------------------------
+
+const LIMIT_WINDOWS = ['limit_hour' => 3600, 'limit_day' => 86400, 'limit_week' => 604800, 'limit_month' => 2592000];
+
+/** Messages that count towards a limit: handed to a phone, sent or delivered (failures do not count). */
+const COUNTED_STATES = "('leased', 'sent', 'delivered', 'undelivered')";
+
+/** Messages counted in each window for a client ($col = client_id) or a phone ($col = device_id). */
+function usage(string $col, int $id): array
+{
+    $now = time();
+    $out = [];
+    foreach (LIMIT_WINDOWS as $field => $secs) {
+        $out[$field] = (int) val("SELECT COUNT(*) FROM messages WHERE $col = ? AND taken_at > ? AND status IN "
+            . COUNTED_STATES, [$id, $now - $secs]);
+    }
+    return $out;
+}
+
+/** Seconds until a client or phone may take another message (0 = now). */
+function limit_wait(string $col, array $who, ?int $lastTaken, int $now): int
+{
+    $wait = 0;
+    $interval = (int) $who['min_interval'];
+    if ($interval > 0 && $lastTaken !== null) {
+        $wait = $lastTaken + $interval - $now;
+    }
+    foreach (LIMIT_WINDOWS as $field => $secs) {
+        $limit = (int) $who[$field];
+        if ($limit <= 0) {
+            continue;
+        }
+        $cut = $now - $secs;
+        $n = (int) val("SELECT COUNT(*) FROM messages WHERE $col = ? AND taken_at > ? AND status IN " . COUNTED_STATES,
+            [$who['id'], $cut]);
+        if ($n >= $limit) {
+            // The window frees a place when the oldest message that keeps it full leaves it.
+            $oldest = (int) val("SELECT taken_at FROM messages WHERE $col = ? AND taken_at > ? AND status IN "
+                . COUNTED_STATES . ' ORDER BY taken_at LIMIT 1 OFFSET ' . ($n - $limit), [$who['id'], $cut]);
+            $wait = max($wait, $oldest + $secs - $now + 1);
+        }
+    }
+    return max(0, $wait, window_wait((string) $who['window_start'], (string) $who['window_end'], $now));
+}
+
+/** Seconds until the sending window opens (0 = open or no window). Times "HH:MM", server time zone. */
+function window_wait(string $start, string $end, int $now): int
+{
+    if (!preg_match('/^\d{2}:\d{2}$/', $start) || !preg_match('/^\d{2}:\d{2}$/', $end) || $start === $end) {
+        return 0;
+    }
+    $cur = date('H:i', $now);
+    $inside = $start < $end ? ($cur >= $start && $cur < $end) : ($cur >= $start || $cur < $end);
+    if ($inside) {
+        return 0;
+    }
+    $open = strtotime(date('Y-m-d', $now) . " $start:00");
+    if ($open <= $now) {
+        $open = strtotime('+1 day', $open);
+    }
+    return $open - $now;
+}
+
 /**
- * Gives the next message to a phone, within its sending limits.
- * Returns [message|null, retry_after seconds].
+ * Gives a phone the oldest message it may send now, within its own limits and its client's.
+ * Messages of clients over their limits stay queued. Returns [message|null, retry_after seconds].
  */
 function lease_next(array $device): array
 {
@@ -51,31 +115,39 @@ function lease_next(array $device): array
     housekeeping();
     $now = time();
 
-    $wait = 0;
-    if ($device['last_lease_at'] !== null) {
-        $wait = (int) $device['last_lease_at'] + $cfg['min_interval_seconds'] - $now;
-    }
-    $sentToday = (int) val('SELECT COUNT(*) FROM messages WHERE device_id = ? AND sent_at > ?',
-        [$device['id'], $now - 86400]);
-    if ($sentToday >= $cfg['daily_cap']) {
-        $oldest = (int) val('SELECT MIN(sent_at) FROM messages WHERE device_id = ? AND sent_at > ?',
-            [$device['id'], $now - 86400]);
-        $wait = max($wait, $oldest + 86400 - $now, 60);
-    }
+    $wait = limit_wait('device_id', $device, $device['last_lease_at'] === null ? null : (int) $device['last_lease_at'], $now);
     if ($wait > 0) {
-        return [null, min($wait, 3600)];
+        // Ask again within a minute at most, so a raised limit takes effect soon.
+        return [null, min($wait, 60)];
     }
 
+    $eligible = [];
+    $soonest = null;
+    foreach (q("SELECT * FROM clients WHERE active = 1 AND id IN (SELECT client_id FROM messages WHERE status = 'queued')")
+                 ->fetchAll() as $c) {
+        $w = limit_wait('client_id', $c, $c['last_taken_at'] === null ? null : (int) $c['last_taken_at'], $now);
+        if ($w === 0) {
+            $eligible[] = (int) $c['id'];
+        } else {
+            $soonest = $soonest === null ? $w : min($soonest, $w);
+        }
+    }
+    if (!$eligible) {
+        return [null, min($soonest ?? $cfg['poll_seconds'], $cfg['poll_seconds'])];
+    }
+
+    $in = implode(',', $eligible);
     for ($try = 0; $try < 5; $try++) {
-        $m = row("SELECT * FROM messages WHERE status = 'queued' ORDER BY id LIMIT 1");
+        $m = row("SELECT * FROM messages WHERE status = 'queued' AND client_id IN ($in) ORDER BY id LIMIT 1");
         if ($m === null) {
             return [null, $cfg['poll_seconds']];
         }
-        $taken = q("UPDATE messages SET status = 'leased', device_id = ?, lease_until = ?,
+        $taken = q("UPDATE messages SET status = 'leased', device_id = ?, lease_until = ?, taken_at = ?,
                     attempts = attempts + 1 WHERE id = ? AND status = 'queued'",
-            [$device['id'], $now + $cfg['lease_seconds'], $m['id']])->rowCount();
+            [$device['id'], $now + $cfg['lease_seconds'], $now, $m['id']])->rowCount();
         if ($taken === 1) {
             q('UPDATE devices SET last_lease_at = ? WHERE id = ?', [$now, $device['id']]);
+            q('UPDATE clients SET last_taken_at = ? WHERE id = ?', [$now, $m['client_id']]);
             return [['id' => $m['uid'], 'to' => $m['to_number'], 'text' => $m['text']], 0];
         }
     }

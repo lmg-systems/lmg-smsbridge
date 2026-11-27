@@ -172,23 +172,65 @@ function device_auth(): ?array
     return row('SELECT * FROM devices WHERE token_hash = ? AND active = 1', [token_hash($m[1])]);
 }
 
+/** Name shown for a phone: the administrator's alias, else the name the phone reports. */
+function device_label(array $d): string
+{
+    return $d['alias'] !== '' ? $d['alias'] : $d['name'];
+}
+
 function device_pair(): void
 {
     $b = json_body();
     $code = normalize_code((string) ($b['code'] ?? ''));
-    $name = trim((string) ($b['name'] ?? '')) ?: 'Android';
-    $hash = token_hash($code);
+    $name = mb_substr(trim((string) ($b['name'] ?? '')) ?: 'Android', 0, 100);
+    $key = preg_replace('/[^A-Za-z0-9._:-]/', '', mb_substr((string) ($b['device_key'] ?? ''), 0, 64));
+    $version = mb_substr((string) ($b['app_version'] ?? ''), 0, 32);
     $ok = $code !== '' && q('DELETE FROM pairing_codes WHERE code_hash = ? AND expires_at >= ?',
-        [$hash, time()])->rowCount() === 1;
+        [token_hash($code), time()])->rowCount() === 1;
     if (!$ok) {
         usleep(500000);
         json_response(403, ['error' => 'invalid or expired pairing code']);
         return;
     }
     $token = bin2hex(random_bytes(32));
-    q('INSERT INTO devices (name, token_hash, app_version, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?)',
-        [mb_substr($name, 0, 100), token_hash($token), mb_substr((string) ($b['app_version'] ?? ''), 0, 32), time(), time()]);
-    json_response(200, ['device_id' => (int) db()->lastInsertId(), 'token' => $token]);
+    $now = time();
+    // The same phone paired again (same device key) keeps its record: alias, limits and history.
+    $existing = $key !== '' ? row('SELECT * FROM devices WHERE device_key = ?', [$key]) : null;
+    if ($existing !== null) {
+        q('UPDATE devices SET token_hash = ?, name = ?, app_version = ?, active = 1, last_seen_at = ? WHERE id = ?',
+            [token_hash($token), $name, $version, $now, $existing['id']]);
+        $id = (int) $existing['id'];
+    } else {
+        $cfg = config();
+        q('INSERT INTO devices (name, token_hash, device_key, app_version, created_at, last_seen_at, limit_day, min_interval)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+            [$name, token_hash($token), $key, $version, $now, $now, (int) $cfg['daily_cap'], (int) $cfg['min_interval_seconds']]);
+        $id = (int) db()->lastInsertId();
+    }
+    $d = row('SELECT * FROM devices WHERE id = ?', [$id]);
+    update_device_slug($d);
+    json_response(200, ['device_id' => $id, 'token' => $token, 'name' => $d['name'], 'alias' => $d['alias']]);
+}
+
+/** The phone reports its name and app version (at start and when the name changes). */
+function device_hello(): void
+{
+    $d = device_auth();
+    if ($d === null) {
+        json_response(401, ['error' => 'invalid device token']);
+        return;
+    }
+    $b = json_body();
+    $name = mb_substr(trim((string) ($b['name'] ?? '')), 0, 100) ?: $d['name'];
+    q('UPDATE devices SET name = ?, app_version = ?, last_seen_at = ? WHERE id = ?',
+        [$name, mb_substr((string) ($b['app_version'] ?? $d['app_version']), 0, 32), time(), $d['id']]);
+    // Phones paired before device keys existed get theirs now.
+    $key = preg_replace('/[^A-Za-z0-9._:-]/', '', mb_substr((string) ($b['device_key'] ?? ''), 0, 64));
+    if ($d['device_key'] === '' && $key !== '' && !val('SELECT COUNT(*) FROM devices WHERE device_key = ?', [$key])) {
+        q('UPDATE devices SET device_key = ? WHERE id = ?', [$key, $d['id']]);
+    }
+    update_device_slug(row('SELECT * FROM devices WHERE id = ?', [$d['id']]));
+    json_response(200, ['device_id' => (int) $d['id'], 'name' => $name, 'alias' => $d['alias']]);
 }
 
 function device_next(): void
