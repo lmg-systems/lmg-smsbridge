@@ -436,7 +436,7 @@ function limit_fields(array $r, string $col, bool $withTtl): string
 function dashboard(string $self, ?array $flash): string
 {
     $html = '<header><h1>LG-smsBridge</h1><span class="hlinks"><a href="' . h(substr($self, 0, -strlen('/admin')) . '/docs')
-        . '">Integration guide</a><a href="' . h("$self/password") . '">Admin password</a>'
+        . '" target="_blank" rel="noopener">Integration guide</a><a href="' . h("$self/password") . '">Admin password</a>'
         . form($self, 'logout', 'Sign out', [], 'link') . '</span></header>'
         . flash_html($flash);
 
