@@ -89,10 +89,22 @@ function admin(string $base, string $sub = ''): void
     }
 
     if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+        // Pages that save by themselves send their changes in the background and get JSON back.
+        $auto = ($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '') === 'fetch';
         if (!hash_equals($_SESSION['csrf'] ?? '', (string) ($_POST['csrf'] ?? ''))) {
             // A form from an older page (sent twice, or after signing in again): nothing is done.
+            if ($auto) {
+                json_response(409, ['ok' => false, 'message' => 'This page has expired: reload it to keep editing.']);
+                return;
+            }
             $_SESSION['flash'] = ['err', 'That page had expired, so nothing was changed. Please try again.'];
             header("Location: $self");
+            return;
+        }
+        if ($auto) {
+            $result = admin_action($self, (string) ($_POST['action'] ?? ''));
+            json_response(200, ['ok' => ($result[0] ?? 'ok') === 'ok', 'message' => strip_tags((string) ($result[1] ?? 'Saved.')),
+                'address' => $result[2] ?? null, 'heading' => $result[3] ?? null]);
             return;
         }
         // Post/redirect/get: the result is shown once, after the redirect.
@@ -272,6 +284,7 @@ function admin_action(string $self, string $action): ?array
             q("UPDATE messages SET status = 'queued', device_id = NULL, lease_until = NULL
                WHERE device_id = ? AND status = 'leased'", [$id]);
             q('DELETE FROM devices WHERE id = ?', [$id]);
+            q('DELETE FROM client_devices WHERE device_id = ?', [$id]);
             return ['ok', 'Phone removed.', $self];
         case 'device_save':
             [$v, $error] = posted_limits(false);
@@ -279,10 +292,19 @@ function admin_action(string $self, string $action): ?array
                 return ['err', h($error)];
             }
             $v['alias'] = mb_substr(trim((string) ($_POST['alias'] ?? '')), 0, 100);
+            $v['clients_restricted'] = ($_POST['restricted'] ?? '') === '1' ? 1 : 0;
+            $v['priority'] = ($_POST['priority'] ?? '') === '2' ? 2 : 1;
+            $v['backup_delay'] = (int) ($_POST['backup_delay'] ?? 60);
+            $v['weight'] = (int) ($_POST['weight'] ?? 1);
+            if ($v['backup_delay'] < 0 || $v['backup_delay'] > 86400 || $v['weight'] < 1 || $v['weight'] > 100) {
+                return ['err', 'The backup delay must be 0–86400 seconds and the weight 1–100.'];
+            }
             save_row('devices', $id, $v);
+            save_links('device_id', $id, $_POST['links'] ?? []);
             // The address follows the name shown for the phone.
             $slug = update_device_slug(row('SELECT * FROM devices WHERE id = ?', [$id]));
-            return ['ok', 'Phone saved.', $self . '/phones/' . rawurlencode($slug)];
+            return ['ok', 'Phone saved.', $self . '/phones/' . rawurlencode($slug),
+                'Phone: ' . device_label(row('SELECT * FROM devices WHERE id = ?', [$id]))];
         case 'client_add':
             $user = strtolower(trim((string) ($_POST['username'] ?? '')));
             if (!preg_match('/^[a-z0-9._-]{3,64}$/', $user)) {
@@ -307,8 +329,10 @@ function admin_action(string $self, string $action): ?array
                 return ['err', 'The client needs a name.'];
             }
             $v['name'] = mb_substr($name, 0, 100);
+            $v['phones_restricted'] = ($_POST['restricted'] ?? '') === '1' ? 1 : 0;
             save_row('clients', $id, $v);
-            return ['ok', 'Client saved.'];
+            save_links('client_id', $id, $_POST['links'] ?? []);
+            return ['ok', 'Client saved.', null, 'Client: ' . $v['name']];
         case 'client_reset':
             $pass = bin2hex(random_bytes(16));
             q('UPDATE clients SET password_hash = ? WHERE id = ?', [password_hash($pass, PASSWORD_DEFAULT), $id]);
@@ -322,7 +346,11 @@ function admin_action(string $self, string $action): ?array
                 set_status($m, 'failed', 'client deleted');
             }
             q('DELETE FROM clients WHERE id = ?', [$id]);
+            q('DELETE FROM client_devices WHERE client_id = ?', [$id]);
             return ['ok', 'Client “' . h($c['name']) . '” deleted. Its sent messages stay in the history.', $self];
+        case 'distribution':
+            set_setting('distribution', ($_POST['mode'] ?? '') === 'balanced' ? 'balanced' : 'first');
+            return ['ok', 'Distribution between phones: ' . (distribution_mode() === 'balanced' ? 'balanced' : 'first come') . '.', $self];
         case 'client_toggle':
             q('UPDATE clients SET active = 1 - active WHERE id = ?', [$id]);
             return null;
@@ -365,6 +393,38 @@ function admin_action(string $self, string $action): ?array
             return null;
     }
     return ['err', 'Unknown action.'];
+}
+
+/** Replaces the links of a client ($col = client_id) or a phone ($col = device_id) with the posted ids. */
+function save_links(string $col, int $id, mixed $ids): void
+{
+    $other = $col === 'client_id' ? 'device_id' : 'client_id';
+    $table = $col === 'client_id' ? 'devices' : 'clients';
+    q("DELETE FROM client_devices WHERE $col = ?", [$id]);
+    foreach (array_unique(array_map('intval', is_array($ids) ? $ids : [])) as $o) {
+        if ($o > 0 && val("SELECT COUNT(*) FROM $table WHERE id = ?", [$o])) {
+            q("INSERT INTO client_devices ($col, $other) VALUES (?, ?)", [$id, $o]);
+        }
+    }
+}
+
+/**
+ * "All / only these" choice with one box per item on the other side. The boxes are the shared links,
+ * so ticking a client on a phone's page also ticks that phone on the client's page.
+ */
+function link_fields(string $title, string $all, string $only, bool $restricted, array $items, array $linked, string $note): string
+{
+    $html = '<h2>' . h($title) . '</h2><div class="choice"><label class="opt-line"><input type="radio" name="restricted" value="0"'
+        . ($restricted ? '' : ' checked') . '> ' . h($all) . '</label><label class="opt-line"><input type="radio" name="restricted" value="1"'
+        . ($restricted ? ' checked' : '') . '> ' . h($only) . '</label></div><div class="checks">';
+    if (!$items) {
+        $html .= '<span class="muted">None yet.</span>';
+    }
+    foreach ($items as $id => $label) {
+        $html .= '<label class="opt-line"><input type="checkbox" name="links[]" value="' . (int) $id . '"'
+            . (in_array((int) $id, $linked, true) ? ' checked' : '') . '> ' . h($label) . '</label>';
+    }
+    return $html . '</div><p class="muted">' . $note . '</p>';
 }
 
 function csrf_field(): string
@@ -422,7 +482,7 @@ function duration(int $s): string
 function limit_fields(array $r, string $col, bool $withTtl): string
 {
     $used = usage($col, (int) $r['id']);
-    $html = '<h3>Usage limits <small>0 = no limit</small></h3><div class="fields">';
+    $html = '<h2>Usage limits <small>0 = no limit</small></h2><div class="fields">';
     foreach (LIMIT_LABELS as $f => [$label]) {
         $html .= '<label>SMS in ' . $label . '<input type="number" min="0" name="' . $f . '" value="'
             . (int) $r[$f] . '"><small>used now: ' . $used[$f] . '</small></label>';
@@ -468,12 +528,15 @@ function dashboard(string $self, ?array $flash): string
 
     // Clients
     $html .= '<section class="card"><h2>Clients</h2><div class="tw"><table><tr><th>Name</th><th>Username</th>'
-        . '<th>Limits</th><th>Queued</th><th></th></tr>';
+        . '<th>Limits</th><th class="opt">Phones</th><th>Queued</th><th></th></tr>';
+    $stranded = stranded_clients();
     foreach (q('SELECT * FROM clients ORDER BY LOWER(name), id')->fetchAll() as $c) {
+        $phones = $c['phones_restricted'] ? count(linked_ids('client_id', (int) $c['id'])) . ' only' : 'any';
         $queued = val("SELECT COUNT(*) FROM messages WHERE client_id = ? AND status = 'queued'", [$c['id']]);
         $html .= '<tr><td>' . h($c['name']) . (!$c['active'] ? '<small class="sub">suspended</small>' : '')
+            . (isset($stranded[(int) $c['id']]) && $c['active'] ? '<small class="sub warn">no phone can send</small>' : '')
             . '</td><td><code>' . h($c['username']) . '</code></td><td class="lim">' . limits_summary($c, true)
-            . '</td><td>' . (int) $queued . '</td><td class="actions"><a class="btn" href="'
+            . '</td><td class="opt lim">' . $phones . '</td><td>' . (int) $queued . '</td><td class="actions"><a class="btn" href="'
             . h(client_url($self, $c)) . '">Edit</a>'
             . form($self, 'client_toggle', $c['active'] ? 'Suspend' : 'Resume', ['id' => $c['id']], $c['active'] ? 'danger' : '') . '</td></tr>';
     }
@@ -483,7 +546,7 @@ function dashboard(string $self, ?array $flash): string
 
     // Phones
     $html .= '<section class="card"><h2>Phones</h2><div class="tw"><table><tr><th>Name</th><th>Last contact</th>'
-        . '<th class="opt">Status</th><th class="opt">App</th><th>Limits</th><th>24 h</th><th></th></tr>';
+        . '<th class="opt">Status</th><th class="opt">App</th><th>Limits</th><th class="opt">Serves</th><th>24 h</th><th></th></tr>';
     $poll = config()['poll_seconds'];
     foreach (q("SELECT * FROM devices ORDER BY LOWER(CASE WHEN alias <> '' THEN alias ELSE name END), id")->fetchAll() as $d) {
         $seen = $d['last_seen_at'];
@@ -492,11 +555,23 @@ function dashboard(string $self, ?array $flash): string
             . (!$d['active'] ? '<small class="sub">suspended</small>' : '')
             . '</td><td class="nowrap"><span class="dot ' . ($online ? 'on' : 'off') . '"></span>' . when($seen)
             . '</td><td class="opt">' . h($d['info']) . '</td><td class="opt">' . h($d['app_version']) . '</td><td class="lim">'
-            . limits_summary($d, false) . '</td><td>' . usage('device_id', (int) $d['id'])['limit_day']
+            . limits_summary($d, false) . '</td><td class="opt lim">'
+            . ($d['clients_restricted'] ? count(linked_ids('device_id', (int) $d['id'])) . ' clients only' : 'all clients')
+            . ((int) $d['priority'] === 2 ? ' · backup after ' . duration((int) $d['backup_delay']) : '')
+            . ((int) $d['weight'] !== 1 ? ' · weight ' . (int) $d['weight'] : '')
+            . '</td><td>' . usage('device_id', (int) $d['id'])['limit_day']
             . '</td><td class="actions"><a class="btn" href="' . h(device_url($self, $d)) . '">Edit</a>'
             . form($self, 'device_toggle', $d['active'] ? 'Suspend' : 'Resume', ['id' => $d['id']], $d['active'] ? 'danger' : '') . '</td></tr>';
     }
-    $html .= '</table></div>' . form($self, 'pair', 'Pair a phone') . '</section>';
+    $mode = distribution_mode();
+    $html .= '</table></div><div class="row between">' . form($self, 'pair', 'Pair a phone')
+        . '<form method="post" action="' . h($self) . '" class="inline dist">' . csrf_field()
+        . '<input type="hidden" name="action" value="distribution"><label class="inline-label">Distribution '
+        . '<select name="mode"><option value="first"' . ($mode === 'first' ? ' selected' : '') . '>First come</option>'
+        . '<option value="balanced"' . ($mode === 'balanced' ? ' selected' : '') . '>Balanced</option></select></label>'
+        . '<button class="plain">Save</button></form></div>'
+        . '<p class="muted">First come: the phone that asks first sends. Balanced: the next message goes to the online phone '
+        . 'that has sent the fewest SMS in 24 hours for its weight. Backup phones and each phone\'s clients and limits apply in both.</p></section>';
 
     // Lockouts (only while there are any)
     if ($locks = active_lockouts()) {
@@ -541,18 +616,39 @@ function sms_counter_js(): string
         . 'input.addEventListener("input",update);update()})();</script>';
 }
 
+/**
+ * An edit page: one form whose fields are spread over several cards, one card per topic.
+ * There is no Save button: every change is saved at once in the background (see the autosave script).
+ */
+function edit_cards(string $self, string $action, int $id, string $back, array $cards): string
+{
+    $html = '<form method="post" action="' . h($self) . '" data-autosave>' . csrf_field()
+        . '<input type="hidden" name="action" value="' . h($action) . '"><input type="hidden" name="id" value="' . $id . '">'
+        . '<input type="hidden" name="back" value="' . h($back) . '">';
+    foreach ($cards as $card) {
+        $html .= '<section class="card">' . $card . '</section>';
+    }
+    return $html . '</form><div id="savestate" class="savestate" role="status" aria-live="polite">Changes are saved automatically</div>';
+}
+
 function client_page(string $self, array $c, ?array $flash): string
 {
+    $phones = array_column(array_map(fn($d) => ['id' => $d['id'], 'l' => device_label($d)],
+        q("SELECT * FROM devices ORDER BY LOWER(CASE WHEN alias <> '' THEN alias ELSE name END), id")->fetchAll()), 'l', 'id');
     return '<header><h1>LG-smsBridge</h1><a href="' . h($self) . '">← Dashboard</a></header>' . flash_html($flash)
-        . '<section class="card"><h2>Client: ' . h($c['name']) . '</h2>'
-        . '<form method="post" action="' . h($self) . '">' . csrf_field()
-        . '<input type="hidden" name="action" value="client_save"><input type="hidden" name="id" value="' . (int) $c['id'] . '">'
-        . '<input type="hidden" name="back" value="' . h(client_url($self, $c)) . '">'
-        . '<div class="fields"><label>Name<input name="name" value="' . h($c['name']) . '" required></label>'
-        . '<label>Username<input value="' . h($c['username']) . '" disabled></label>'
-        . '<label>Status<input value="' . ($c['active'] ? 'active' : 'suspended') . '" disabled></label></div>'
-        . limit_fields($c, 'client_id', true)
-        . '<button>Save</button></form></section>'
+        . edit_cards($self, 'client_save', (int) $c['id'], client_url($self, $c), [
+            '<h2>Client: ' . h($c['name']) . '</h2>'
+            . '<div class="fields"><label>Name<input name="name" value="' . h($c['name']) . '" required></label>'
+            . '<label>Username<input value="' . h($c['username']) . '" disabled></label>'
+            . '<label>Status<input value="' . ($c['active'] ? 'active' : 'suspended') . '" disabled></label></div>',
+            limit_fields($c, 'client_id', true),
+            link_fields('Phones', 'Any phone', 'Only these phones', (bool) $c['phones_restricted'], $phones,
+                linked_ids('client_id', (int) $c['id']),
+                'A phone must also accept this client: a phone set to “Only these clients” needs this client ticked on its page '
+                . '(ticking it here does that too).'
+                . (isset(stranded_clients()[(int) $c['id']]) ? ' <b class="warn">No active phone can send this client\'s messages now: '
+                    . 'they wait in the queue until they expire.</b>' : '')),
+        ])
         . '<section class="card"><h2>Access</h2><p class="muted">The client signs in with its username and password '
         . '(Kannel <code>username</code>/<code>password</code>, or HTTP Basic on the JSON API).</p><div class="actions">'
         . form($self, 'client_reset', 'New password', ['id' => $c['id']])
@@ -561,25 +657,38 @@ function client_page(string $self, array $c, ?array $flash): string
         . 'cancelled; sent ones stay in the history until they are ' . (int) config()['retention_days'] . ' days old. '
         . 'This cannot be undone — to stop it for a while, use Suspend.</p>'
         . '<form method="post" action="' . h($self) . '" data-confirm="' . h('Delete the client “' . $c['name']
-            . '” for good? This cannot be undone.') . '" data-confirm-ok="Delete client" data-confirm-class="danger">' . csrf_field() . '<input type="hidden" name="action" value="client_delete">'
+            . '” for good? This cannot be undone.') . '" data-confirm-ok="Delete client" data-confirm-class="danger">' . csrf_field()
+        . '<input type="hidden" name="action" value="client_delete">'
         . '<input type="hidden" name="id" value="' . (int) $c['id'] . '"><button class="danger">Delete client</button></form></section>';
 }
 
 function device_page(string $self, array $d, ?array $flash): string
 {
     return '<header><h1>LG-smsBridge</h1><a href="' . h($self) . '">← Dashboard</a></header>' . flash_html($flash)
-        . '<section class="card"><h2>Phone: ' . h(device_label($d)) . '</h2>'
-        . '<form method="post" action="' . h($self) . '">' . csrf_field()
-        . '<input type="hidden" name="action" value="device_save"><input type="hidden" name="id" value="' . (int) $d['id'] . '">'
-        . '<input type="hidden" name="back" value="' . h(device_url($self, $d)) . '">'
-        . '<div class="fields"><label>Alias<input name="alias" value="' . h($d['alias']) . '" placeholder="' . h($d['name'])
-        . '"><small>shown instead of the phone\'s own name; empty = use the phone\'s name</small></label>'
-        . '<label>Name set on the phone<input value="' . h($d['name']) . '" disabled></label>'
-        . '<label>Device key<input value="' . h($d['device_key'] ?: '—') . '" disabled><small>identifies the phone when it pairs again</small></label>'
-        . '<label>App · last contact<input value="' . h($d['app_version'] . ' · ' . when($d['last_seen_at'])) . '" disabled></label></div>'
-        . limit_fields($d, 'device_id', false)
-        . '<button>Save</button></form></section>'
-        . '<section class="card"><h2>Phone</h2><div class="actions">'
+        . edit_cards($self, 'device_save', (int) $d['id'], device_url($self, $d), [
+            '<h2>Phone: ' . h(device_label($d)) . '</h2>'
+            . '<div class="fields"><label>Alias<input name="alias" value="' . h($d['alias']) . '" placeholder="' . h($d['name'])
+            . '"><small>shown instead of the phone\'s own name; empty = use the phone\'s name</small></label>'
+            . '<label>Name set on the phone<input value="' . h($d['name']) . '" disabled></label>'
+            . '<label>Device key<input value="' . h($d['device_key'] ?: '—') . '" disabled><small>identifies the phone when it pairs again</small></label>'
+            . '<label>App · last contact<input value="' . h($d['app_version'] . ' · ' . when($d['last_seen_at'])) . '" disabled></label></div>',
+            limit_fields($d, 'device_id', false),
+            link_fields('Clients', 'All clients', 'Only these clients', (bool) $d['clients_restricted'],
+                array_column(q('SELECT id, name FROM clients ORDER BY LOWER(name), id')->fetchAll(), 'name', 'id'),
+                linked_ids('device_id', (int) $d['id']),
+                'A client may also be limited to some phones on its own page; then it must have this phone ticked '
+                . '(ticking it here does that too).'),
+            '<h2>Sharing with other phones</h2><div class="fields">'
+            . '<label>Role<select name="priority"><option value="1"' . ((int) $d['priority'] === 1 ? ' selected' : '') . '>Main</option>'
+            . '<option value="2"' . ((int) $d['priority'] === 2 ? ' selected' : '') . '>Backup</option></select>'
+            . '<small>a backup phone only sends messages that waited the backup delay (e.g. when the main phones are off or at their limits)</small></label>'
+            . '<label>Backup delay (seconds)<input type="number" min="0" name="backup_delay" value="' . (int) $d['backup_delay'] . '"></label>'
+            . '<label>Weight<input type="number" min="1" max="100" name="weight" value="' . (int) $d['weight'] . '">'
+            . '<small>in balanced distribution, weight 2 sends twice as many SMS as weight 1</small></label></div>'
+            . '<p class="muted">Distribution between phones is now <b>' . (distribution_mode() === 'balanced' ? 'balanced' : 'first come')
+            . '</b> (changed on the dashboard, under Phones).</p>',
+        ])
+        . '<section class="card"><h2>Suspend or remove</h2><div class="actions">'
         . form($self, 'device_toggle', $d['active'] ? 'Suspend' : 'Resume', ['id' => $d['id']], $d['active'] ? 'danger' : '')
         . form($self, 'device_delete', 'Remove', ['id' => $d['id']], 'danger')
         . '</div><p class="muted">A removed phone needs a new pairing code. If it pairs again, it gets its alias and limits back.</p></section>';
@@ -702,7 +811,10 @@ function page(string $title, string $body): void
         . '*{box-sizing:border-box}body{margin:0;font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--fg);background:var(--bg)}'
         . 'main{max-width:1000px;margin:0 auto;padding:24px 16px}header{display:flex;justify-content:space-between;align-items:center}'
         . 'a{color:var(--ac);text-decoration:none}h1{font-size:20px;margin:0}h2{font-size:16px;margin:0 0 12px}'
-        . 'h3{font-size:14px;margin:16px 0 8px}h3 small{color:var(--mut);font-weight:400;margin-left:6px}'
+        . 'h3{font-size:14px;margin:16px 0 8px}h2 small,h3 small{color:var(--mut);font-weight:400;font-size:12px;margin-left:6px}' . '.savestate{position:fixed;right:16px;bottom:16px;z-index:9;padding:8px 14px;border-radius:20px;font-size:13px;'
+        . 'background:#fff;color:var(--mut);border:1px solid var(--bd);box-shadow:0 4px 14px rgba(16,24,40,.12)}'
+        . '.savestate{transition:opacity .4s}.savestate.gone{opacity:0;pointer-events:none}.savestate.busy{color:var(--ac)}.savestate.ok{color:var(--ok);border-color:#b7e2c4}.savestate.err{color:var(--err);border-color:#f4c7c2}'
+        . '.card .muted:last-of-type{margin-bottom:0}'
         . '.card{background:#fff;border:1px solid var(--bd);border-radius:10px;padding:16px;margin:16px 0}.narrow{max-width:360px;margin:15vh auto}'
         . 'table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--bd);vertical-align:middle}'
         . 'th{white-space:nowrap;color:var(--mut);font-weight:500}.tw{overflow-x:auto;margin-bottom:12px}td.nowrap{white-space:nowrap}'
@@ -732,6 +844,10 @@ function page(string $title, string $body): void
         . 'dialog{border:1px solid var(--bd);border-radius:12px;padding:0;max-width:min(440px,90vw);'
         . 'box-shadow:0 12px 40px rgba(16,24,40,.25);color:var(--fg)}dialog::backdrop{background:rgba(16,24,40,.45)}'
         . 'dialog form{padding:20px 22px}dialog p{margin:0 0 18px}.dlg-actions{display:flex;justify-content:flex-end;gap:8px}'
+        . '.choice{display:flex;gap:20px;flex-wrap:wrap;margin-bottom:6px}.checks{display:flex;gap:6px 18px;flex-wrap:wrap;'
+        . 'padding:8px 0}label.opt-line{display:inline-flex;gap:6px;align-items:center;margin:0}label.opt-line input{height:auto}'
+        . '.warn{color:var(--err)}small.sub.warn{color:var(--err)}.row.between{justify-content:space-between;align-items:center;margin-bottom:8px}'
+        . '.inline-label{display:inline-flex;gap:8px;align-items:center;margin:0 8px 0 0}form.dist{display:inline-flex;align-items:center}'
         . '.hlinks{display:flex;gap:16px;align-items:center;flex-wrap:wrap}.narrow.wide{max-width:560px}'
         . '.secret{display:flex;gap:10px;align-items:center;flex-wrap:wrap;background:var(--bg);border:1px solid var(--bd);'
         . 'border-radius:8px;padding:12px 14px;margin:8px 0}.secret code{font-size:20px;letter-spacing:1px;word-break:break-all}'
@@ -773,6 +889,21 @@ function page(string $title, string $body): void
         // Esc already closes the dialog without confirming; a click outside it (on the backdrop) cancels too.
         . 'document.getElementById("confirmdlg").addEventListener("click",function(e){var r=this.getBoundingClientRect();'
         . 'if(e.target===this&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom))this.close("cancel")});'
+        // Autosave: choices save at once, typed fields shortly after typing stops; saves go one after another.
+        . 'document.querySelectorAll("form[data-autosave]").forEach(function(f){var st=document.getElementById("savestate"),'
+        . 'timer=null,fade=null,chain=Promise.resolve();'
+        // "Saved" and the first hint fade out after a few seconds; errors stay until the next change.
+        . 'function show(t,c,ms){clearTimeout(fade);st.textContent=t;st.className="savestate "+c;'
+        . 'if(ms)fade=setTimeout(function(){st.classList.add("gone")},ms)}show(st.textContent,"",4000);'
+        . 'function save(){clearTimeout(timer);chain=chain.then(function(){show("Saving…","busy");'
+        . 'return fetch(f.action,{method:"POST",body:new FormData(f),headers:{"X-Requested-With":"fetch"},credentials:"same-origin"})'
+        . '.then(function(r){return r.json()}).then(function(j){if(!j.ok){show(j.message||"Not saved","err");return}show("Saved","ok",2500);'
+        . 'if(j.address&&j.address!==location.pathname){history.replaceState(null,"",j.address);f.querySelector("[name=back]").value=j.address}'
+        . 'if(j.heading){var h2=f.querySelector("h2");if(h2)h2.textContent=j.heading;document.title=j.heading.replace(/^[^:]+: /,"")+" · LG-smsBridge"}})'
+        . '.catch(function(){show("Not saved — reload the page and try again","err")})})}'
+        . 'f.addEventListener("change",save);f.addEventListener("input",function(e){var t=e.target.type;'
+        . 'if(t==="text"||t==="number"||t==="search"){clearTimeout(timer);timer=setTimeout(save,900)}});'
+        . 'f.addEventListener("submit",function(e){e.preventDefault();save()})});'
         . 'document.addEventListener("submit",function(e){var f=e.target;'
         . 'if(f.dataset.confirm&&!f.dataset.confirmed){e.preventDefault();askFirst(f);return}if(e.defaultPrevented)return;'
         . 'setTimeout(function(){f.querySelectorAll("button").forEach(function(b){b.disabled=true})},0)});'

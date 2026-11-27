@@ -158,6 +158,10 @@ For everything else — the JSON API, delivery reports and code examples — see
   start at 200 a day with a 10-second gap (`daily_cap`, `min_interval_seconds`).
   Tariffs with free or unlimited SMS usually forbid automated sending: keep the
   volume low and check the SIM's terms.
+- **Several phones:** each phone can serve all clients or only some, and each client can use
+  any phone or only some (edited on either page). Phones can be *main* or *backup* (a backup
+  only sends what waited its delay), and the dashboard sets the distribution: *first come*, or
+  *balanced* by SMS sent in 24 hours and each phone's weight. See `docs/protocol.md` §3.
 - **Lockout:** 5 failed sign-ins from one address in 15 minutes lock that address for
   15 minutes (admin, client API, pairing and phone tokens counted separately). The
   dashboard lists locked addresses with an **Unlock** button. See `docs/protocol.md` §4.

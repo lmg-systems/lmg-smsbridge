@@ -126,6 +126,22 @@ again within 60 seconds, so that a raised limit takes effect soon. New phones st
 `daily_cap` and `min_interval_seconds` from the configuration; new clients with
 `message_ttl_seconds`. Phone limits protect the SIM from the operator's fair-use rules.
 
+**Several phones.** Every phone asks for work on its own; which one gets a message is decided
+when it asks:
+
+- **Assignment.** A phone may serve *all clients* (the default) or *only* the clients ticked on
+  its page; a client may use *any phone* (the default) or *only* the phones ticked on its page.
+  Both pages edit the same links. A message of client C goes to phone P only if both allow it;
+  the dashboard flags a client that no active phone can serve.
+- **Role.** A *main* phone takes messages at once; a *backup* phone only takes messages that
+  have waited its backup delay (default 60 s) — for when the main phones are off or at their limits.
+- **Distribution** (one setting for the whole server, on the dashboard): *first come* — the phone
+  that asks first sends; *balanced* — among the main (or among the backup) phones that are
+  online, allowed and within their limits, the message goes to the one with the fewest SMS in
+  the last 24 hours divided by its *weight* (default 1; weight 2 sends twice as much). A phone
+  that should give way gets no message and asks again 2 seconds later; a message that has waited
+  more than 20 seconds goes to whichever phone asks, so it is never held back for long.
+
 A message is leased to the phone for `lease_seconds` (default 120). If no report
 arrives in time it goes back to the queue, up to `max_attempts` (default 3); then
 it fails. A phone that sent but could not report may therefore send a duplicate.

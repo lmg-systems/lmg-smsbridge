@@ -337,6 +337,114 @@ try {
     check($c === 200 && str_contains($b, 'Integration guide') && str_contains($b, "http://127.0.0.1:$port/api/v1/messages")
         && str_contains($b, 'copyText'), 'integration guide is public, with this server\'s address in the examples');
 
+    echo "Several phones: assignment, backup, balanced distribution\n";
+    q('UPDATE devices SET active = 0');                                   // only the two phones below take part
+    $pairPhone = function (string $key) use ($base): array {
+        [, , $j] = http('POST', "$base/device/v1/pair", ['code' => new_pairing_code(), 'name' => $key, 'device_key' => $key]);
+        return [(int) $j['device_id'], ['Authorization: Bearer ' . $j['token']]];
+    };
+    [$p5, $t5] = $pairPhone('phone-5');
+    [$p6, $t6] = $pairPhone('phone-6');
+    q("UPDATE devices SET limit_day = 0, min_interval = 0 WHERE id IN (?, ?)", [$p5, $p6]);
+    q("INSERT INTO clients (name, username, password_hash, created_at) VALUES ('Dist', 'dist', 'x', ?)", [time()]);
+    $dist = (int) db()->lastInsertId();
+    $next = fn(array $tok) => http('POST', "$base/device/v1/next", [], $tok)[2];
+    $sent = fn(string $uid, array $tok) => http('POST', "$base/device/v1/messages/$uid/status", ['status' => 'sent'], $tok);
+
+    q('UPDATE devices SET clients_restricted = 1 WHERE id = ?', [$p5]);   // phone 5: only its clients (none yet)
+    $m = enqueue($dist, '+351910000004', 'a', '', '', '', 0);
+    check($next($t5)['message'] === null, 'a phone limited to other clients does not take the message');
+    check(($next($t6)['message']['id'] ?? '') === $m, 'a phone open to all clients takes it');
+    $sent($m, $t6);
+
+    q('UPDATE clients SET phones_restricted = 1 WHERE id = ?', [$dist]);  // client: only phone 5
+    q('INSERT INTO client_devices (client_id, device_id) VALUES (?, ?)', [$dist, $p5]);
+    $m = enqueue($dist, '+351910000004', 'b', '', '', '', 0);
+    check($next($t6)['message'] === null, 'a client limited to phone 5 is not served by phone 6');
+    check(($next($t5)['message']['id'] ?? '') === $m, 'phone 5 (linked both ways) takes it');
+    $sent($m, $t5);
+    q('UPDATE devices SET active = 0 WHERE id = ?', [$p5]);
+    check(isset(stranded_clients()[$dist]), 'a client whose only phone is suspended is flagged as having no phone');
+    q('UPDATE devices SET active = 1, clients_restricted = 0 WHERE id = ?', [$p5]);
+    q('UPDATE clients SET phones_restricted = 0 WHERE id = ?', [$dist]);
+    q('DELETE FROM client_devices');
+
+    q('UPDATE devices SET priority = 2, backup_delay = 60 WHERE id = ?', [$p6]);
+    q('UPDATE devices SET active = 0 WHERE id = ?', [$p5]);              // main phone off: only the backup is left
+    $m = enqueue($dist, '+351910000004', 'c', '', '', '', 0);
+    $j = $next($t6);
+    check($j['message'] === null && $j['retry_after'] > 0, 'a backup phone leaves a new message alone');
+    q('UPDATE messages SET created_at = ? WHERE uid = ?', [time() - 61, $m]);
+    check(($next($t6)['message']['id'] ?? '') === $m, '…and sends it once it waited the backup delay');
+    $sent($m, $t6);
+    q('UPDATE devices SET active = 1 WHERE id = ?', [$p5]);
+    q('UPDATE devices SET priority = 1 WHERE id = ?', [$p6]);
+
+    set_setting('distribution', 'balanced');
+    $next($t5);
+    $next($t6);                                                          // both online now
+    $share = fn(int $id) => phone_share(row('SELECT * FROM devices WHERE id = ?', [$id]));
+    [$busy, $idle] = $share($p5) >= $share($p6) ? [[$p5, $t5], [$p6, $t6]] : [[$p6, $t6], [$p5, $t5]];
+    $m = enqueue($dist, '+351910000004', 'd', '', '', '', 0);
+    check($next($busy[1])['message'] === null, 'balanced: the phone with the larger share gives way');
+    check(($next($idle[1])['message']['id'] ?? '') === $m, 'balanced: the phone with the smaller share sends');
+    $sent($m, $idle[1]);
+    q('UPDATE devices SET weight = 10 WHERE id = ?', [$busy[0]]);
+    $m = enqueue($dist, '+351910000004', 'e', '', '', '', 0);
+    check($next($idle[1])['message'] === null && ($next($busy[1])['message']['id'] ?? '') === $m,
+        'balanced: weight 10 makes the busier phone the one to send');
+    $sent($m, $busy[1]);
+    q('UPDATE devices SET weight = 1 WHERE id = ?', [$busy[0]]);
+    $m = enqueue($dist, '+351910000004', 'f', '', '', '', 0);
+    q('UPDATE messages SET created_at = ? WHERE uid = ?', [time() - 30, $m]);
+    $hi = $share($p5) >= $share($p6) ? $t5 : $t6;
+    check(($next($hi)['message']['id'] ?? '') === $m, 'balanced: a message that waited over 20 s goes to whoever asks');
+    $sent($m, $hi);
+
+    [$c, $b] = $admin('GET', "$base/admin");
+    check(str_contains($b, '<option value="balanced" selected>') && str_contains($b, 'Serves'), 'dashboard shows the distribution mode');
+    $admin('POST', "$base/admin", ['csrf' => $csrfOf($b), 'action' => 'distribution', 'mode' => 'first']);
+    check(distribution_mode() === 'first', 'dashboard switches the distribution mode');
+    $slug5 = val('SELECT slug FROM devices WHERE id = ?', [$p5]);
+    [$c, $b] = $admin('GET', "$base/admin/phones/$slug5");
+    check(str_contains($b, 'Only these clients') && str_contains($b, 'name="links[]" value="' . $dist . '"'),
+        'phone page lists the clients to tick');
+    $admin('POST', "$base/admin", ['csrf' => $csrfOf($b), 'action' => 'device_save', 'id' => $p5, 'alias' => '',
+        'limit_hour' => 0, 'limit_day' => 0, 'limit_week' => 0, 'limit_month' => 0, 'min_interval' => 0,
+        'window_start' => '', 'window_end' => '', 'restricted' => '1', 'links' => [$dist], 'priority' => '2',
+        'backup_delay' => 30, 'weight' => 3]);
+    $d5 = row('SELECT * FROM devices WHERE id = ?', [$p5]);
+    check((int) $d5['clients_restricted'] === 1 && (int) $d5['priority'] === 2 && (int) $d5['backup_delay'] === 30
+        && (int) $d5['weight'] === 3 && linked_ids('device_id', $p5) === [$dist], 'phone page saves clients, role and weight');
+    [$c, $b] = $admin('GET', "$base/admin/clients/dist");
+    check(preg_match('/name="links\[\]" value="' . $p5 . '" checked/', $b) === 1, '…and the client page shows the same link ticked');
+
+    // Edit pages save by themselves: background requests get JSON.
+    $ajax = function (array $form) use ($base, $jar): array {
+        $ch = curl_init("$base/admin");
+        curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_COOKIEJAR => $jar, CURLOPT_COOKIEFILE => $jar,
+            CURLOPT_POSTFIELDS => http_build_query($form), CURLOPT_HTTPHEADER => ['X-Requested-With: fetch']]);
+        $body = (string) curl_exec($ch);
+        $code = curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        curl_close($ch);
+        return [$code, json_decode($body, true)];
+    };
+    [$c, $b] = $admin('GET', "$base/admin/phones/$slug5");
+    check(str_contains($b, 'data-autosave') && !str_contains($b, '<button>Save</button>'), 'edit page saves by itself (no Save button)');
+    $base5 = ['csrf' => $csrfOf($b), 'action' => 'device_save', 'id' => $p5, 'limit_hour' => 0, 'limit_day' => 0,
+        'limit_week' => 0, 'limit_month' => 0, 'min_interval' => 0, 'window_start' => '', 'window_end' => '',
+        'restricted' => '0', 'priority' => '1', 'backup_delay' => 60, 'weight' => 1];
+    [$c, $j] = $ajax(['alias' => 'Kitchen phone'] + $base5);
+    check($c === 200 && $j['ok'] === true && $j['address'] === '/admin/phones/kitchen-phone' && $j['heading'] === 'Phone: Kitchen phone',
+        'a background save answers with the new address and title');
+    [$c, $j] = $ajax(['alias' => 'Kitchen phone', 'window_start' => '08:00'] + $base5);
+    check($c === 200 && $j['ok'] === false && str_contains($j['message'], 'needs both times'), 'an invalid change is refused with its reason');
+    [$c, $j] = $ajax(['csrf' => 'old'] + $base5);
+    check($c === 409 && str_contains($j['message'], 'reload'), 'an expired page is told to reload');
+
+    q('DELETE FROM client_devices');
+    q('UPDATE devices SET active = 1, clients_restricted = 0, priority = 1');
+
     echo "Changing the admin password\n";
     $jarB = "$dir/cookies-b.txt";
     $other = function (string $method, string $url, ?array $form = null) use ($jarB): array {

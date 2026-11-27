@@ -157,6 +157,16 @@ function migrations(): array
         "ALTER TABLE $t ADD COLUMN window_end VARCHAR(5) NOT NULL DEFAULT ''",
     ];
     return [
+        6 => [
+            // Which phones send which clients' messages; each side may restrict itself to its links.
+            'CREATE TABLE client_devices (client_id INT NOT NULL, device_id INT NOT NULL, PRIMARY KEY (client_id, device_id))',
+            'ALTER TABLE clients ADD COLUMN phones_restricted INT NOT NULL DEFAULT 0',
+            'ALTER TABLE devices ADD COLUMN clients_restricted INT NOT NULL DEFAULT 0',
+            // Distribution between phones: role (1 main, 2 backup), backup delay and weight.
+            'ALTER TABLE devices ADD COLUMN priority INT NOT NULL DEFAULT 1',
+            'ALTER TABLE devices ADD COLUMN backup_delay INT NOT NULL DEFAULT 60',
+            'ALTER TABLE devices ADD COLUMN weight INT NOT NULL DEFAULT 1',
+        ],
         5 => [
             'CREATE TABLE settings (name VARCHAR(64) NOT NULL PRIMARY KEY, value TEXT NOT NULL)',
         ],

@@ -116,15 +116,80 @@ function window_wait(string $start, string $end, int $now): int
     return $open - $now;
 }
 
+// --- Which phone sends which message ---------------------------------------------------------
+
+/** Ids linked to a client ($col = client_id → phone ids) or to a phone ($col = device_id → client ids). */
+function linked_ids(string $col, int $id): array
+{
+    $other = $col === 'client_id' ? 'device_id' : 'client_id';
+    return array_map('intval', q("SELECT $other FROM client_devices WHERE $col = ?", [$id])->fetchAll(\PDO::FETCH_COLUMN));
+}
+
+/** Both sides must allow it: a restricted phone serves only its clients; a restricted client uses only its phones. */
+function may_send(array $client, array $device): bool
+{
+    if (!$client['phones_restricted'] && !$device['clients_restricted']) {
+        return true;
+    }
+    $linked = (bool) val('SELECT COUNT(*) FROM client_devices WHERE client_id = ? AND device_id = ?', [$client['id'], $device['id']]);
+    return (!$client['phones_restricted'] || $linked) && (!$device['clients_restricted'] || $linked);
+}
+
+/** "first" (whoever asks first) or "balanced" (the phone with the lowest share of recent SMS, by weight). */
+function distribution_mode(): string
+{
+    return setting('distribution') === 'balanced' ? 'balanced' : 'first';
+}
+
+/** SMS sent in the last 24 hours per unit of weight: lower = more deserving of the next message. */
+function phone_share(array $d): float
+{
+    return usage('device_id', (int) $d['id'])['limit_day'] / max(1, (int) $d['weight']);
+}
+
 /**
- * Gives a phone the oldest message it may send now, within its own limits and its client's.
- * Messages of clients over their limits stay queued. Returns [message|null, retry_after seconds].
+ * In balanced mode, the phone asking gives way when another phone of the same role, online right now,
+ * allowed to send this message and within its limits, has a lower share. A message is never held back
+ * longer than YIELD_MAX_SECONDS: after that, whoever asks takes it.
+ */
+const YIELD_MAX_SECONDS = 20;
+
+function should_yield(array $device, array $client, array $m, int $now): bool
+{
+    if (distribution_mode() !== 'balanced' || $now - (int) $m['created_at'] > YIELD_MAX_SECONDS) {
+        return false;
+    }
+    $mine = phone_share($device);
+    $online = $now - max(15, 3 * (int) config()['poll_seconds']);
+    foreach (q('SELECT * FROM devices WHERE active = 1 AND id <> ? AND priority = ? AND last_seen_at >= ?',
+        [$device['id'], $device['priority'], $online])->fetchAll() as $other) {
+        if (!may_send($client, $other)) {
+            continue;
+        }
+        $last = $other['last_lease_at'] === null ? null : (int) $other['last_lease_at'];
+        if (limit_wait('device_id', $other, $last, $now, (int) $m['parts']) > 0) {
+            continue;
+        }
+        $theirs = phone_share($other);
+        if ($theirs < $mine || ($theirs == $mine && (int) ($other['last_lease_at'] ?? 0) < (int) ($device['last_lease_at'] ?? 0))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Gives a phone the oldest message it may send now: its client must allow this phone and the phone this
+ * client; the message must fit the client's and the phone's limits; a backup phone only takes messages
+ * that waited its backup delay; in balanced mode a phone may give way to a more deserving one.
+ * Messages that cannot go now stay queued. Returns [message|null, retry_after seconds].
  */
 function lease_next(array $device): array
 {
     $cfg = config();
     housekeeping();
     $now = time();
+    $poll = (int) $cfg['poll_seconds'];
 
     $wait = limit_wait('device_id', $device, $device['last_lease_at'] === null ? null : (int) $device['last_lease_at'], $now);
     if ($wait > 0) {
@@ -136,6 +201,9 @@ function lease_next(array $device): array
     $soonest = null;
     foreach (q("SELECT * FROM clients WHERE active = 1 AND id IN (SELECT client_id FROM messages WHERE status = 'queued')")
                  ->fetchAll() as $c) {
+        if (!may_send($c, $device)) {
+            continue;
+        }
         $w = limit_wait('client_id', $c, $c['last_taken_at'] === null ? null : (int) $c['last_taken_at'], $now);
         if ($w === 0) {
             $clients[(int) $c['id']] = $c;
@@ -164,6 +232,16 @@ function lease_next(array $device): array
         if ($w > 0) {
             return [null, min($w, 60)];
         }
+        if ((int) $device['priority'] === 2) {
+            // Backup phone: the oldest message it could send has not waited long enough; newer ones even less.
+            $left = (int) $m['created_at'] + (int) $device['backup_delay'] - $now;
+            if ($left > 0) {
+                return [null, min($left, $poll)];
+            }
+        }
+        if (should_yield($device, $c, $m, $now)) {
+            return [null, 2];
+        }
         $taken = q("UPDATE messages SET status = 'leased', device_id = ?, lease_until = ?, taken_at = ?,
                     attempts = attempts + 1 WHERE id = ? AND status = 'queued'",
             [$device['id'], $now + $cfg['lease_seconds'], $now, $m['id']])->rowCount();
@@ -173,7 +251,27 @@ function lease_next(array $device): array
             return [['id' => $m['uid'], 'to' => $m['to_number'], 'text' => $m['text']], 0];
         }
     }
-    return [null, min($soonest ?? $cfg['poll_seconds'], $cfg['poll_seconds'])];
+    return [null, min($soonest ?? $poll, $poll)];
+}
+
+/** Clients that no phone may serve (restricted both ways without a common link, or only to inactive phones). */
+function stranded_clients(): array
+{
+    $devices = q('SELECT * FROM devices WHERE active = 1')->fetchAll();
+    $out = [];
+    foreach (q('SELECT * FROM clients WHERE active = 1')->fetchAll() as $c) {
+        $ok = false;
+        foreach ($devices as $d) {
+            if (may_send($c, $d)) {
+                $ok = true;
+                break;
+            }
+        }
+        if (!$ok) {
+            $out[(int) $c['id']] = true;
+        }
+    }
+    return $out;
 }
 
 /** A phone reports what happened to a message it took. Returns an error text or null. */
