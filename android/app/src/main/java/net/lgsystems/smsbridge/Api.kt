@@ -8,8 +8,14 @@ import java.net.URL
 /** Error answer from the server; [retryAfter] is the wait it asked for, in seconds (0 = none). */
 class ApiException(val code: Int, message: String, val retryAfter: Int = 0) : IOException(message)
 
-/** The bridge server's device API (docs/protocol.md §3). */
-class Api(private val server: String, private val token: String = "") {
+/**
+ * The bridge server's device API (docs/protocol.md §3).
+ * [server] may change from http:// to https:// when the server redirects there; callers save it.
+ */
+class Api(server: String, private val token: String = "") {
+
+    var server: String = server.trimEnd('/')
+        private set
 
     fun pair(code: String, name: String, deviceKey: String): JSONObject =
         post("/device/v1/pair", JSONObject().put("code", code).put("name", name).put("device_key", deviceKey)
@@ -26,8 +32,9 @@ class Api(private val server: String, private val token: String = "") {
     fun report(id: String, status: String, error: String): JSONObject =
         post("/device/v1/messages/$id/status", JSONObject().put("status", status).put("error", error))
 
-    private fun post(path: String, body: JSONObject): JSONObject {
+    private fun post(path: String, body: JSONObject, upgraded: Boolean = false): JSONObject {
         val conn = URL(server + path).openConnection() as HttpURLConnection
+        conn.instanceFollowRedirects = false
         try {
             conn.requestMethod = "POST"
             conn.connectTimeout = 15_000
@@ -39,6 +46,16 @@ class Api(private val server: String, private val token: String = "") {
             if (token.isNotEmpty()) conn.setRequestProperty("Authorization", "Bearer $token")
             conn.outputStream.use { it.write(body.toString().toByteArray()) }
             val code = conn.responseCode
+            if (code in 300..399) {
+                val location = conn.getHeaderField("Location") ?: ""
+                val secure = server.replaceFirst("http://", "https://")
+                // The same address over HTTPS: switch to it (once) and keep it.
+                if (!upgraded && server.startsWith("http://") && location == secure + path) {
+                    server = secure
+                    return post(path, body, true)
+                }
+                throw ApiException(code, "the server redirects to $location — check the server address")
+            }
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
             val json = try { JSONObject(text) } catch (e: Exception) { JSONObject() }

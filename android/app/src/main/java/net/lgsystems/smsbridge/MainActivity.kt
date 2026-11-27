@@ -84,9 +84,10 @@ class MainActivity : Activity() {
             error.text = getString(R.string.pairing)
             Thread {
                 try {
-                    val answer = Api(url).pair(code.text.toString().trim(), name.text.toString().trim(), prefs.deviceKey)
+                    val api = Api(url)
+                    val answer = api.pair(code.text.toString().trim(), name.text.toString().trim(), prefs.deviceKey)
                     runOnUiThread {
-                        prefs.server = url
+                        prefs.server = api.server
                         prefs.deviceName = answer.optString("name", name.text.toString().trim())
                         prefs.alias = answer.optString("alias")
                         prefs.token = answer.getString("token")

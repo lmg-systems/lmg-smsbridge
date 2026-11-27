@@ -147,6 +147,7 @@ class GatewayService : Service() {
                 setState(getString(R.string.state_offline))
                 delay = backoff(failures)
             }
+            if (api.server != prefs.server) prefs.server = api.server   // moved to https://
             if (delay > 0) pause(delay)
         }
     }
