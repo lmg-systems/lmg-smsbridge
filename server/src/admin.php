@@ -498,6 +498,14 @@ function form(string $self, string $action, string $label, array $hidden = [], s
     return $f . '<button class="' . h($class) . '">' . h($label) . '</button></form>';
 }
 
+/** The phone's mobile network as it last reported it: "Operator · LTE · signal 3/4" ("" = not reported). */
+function network_label(array $d): string
+{
+    $parts = array_filter([(string) ($d['operator'] ?? ''), (string) ($d['net_type'] ?? ''),
+        ($d['signal_level'] ?? null) !== null ? 'signal ' . (int) $d['signal_level'] . '/4' : '']);
+    return implode(' · ', $parts);
+}
+
 /** A red status chip on its own line under a name (e.g. "suspended"), like the "failed" status. */
 function chip(string $text, string $title = ''): string
 {
@@ -752,7 +760,8 @@ function live_parts(string $self): array
             . h(device_label($d)) . ($d['alias'] !== '' ? '<small class="sub">' . h($d['name']) . '</small>' : '')
             . (!$d['active'] ? chip('suspended') : '')
             . '</td><td class="nowrap"><span class="dot ' . ($online ? 'on' : 'off') . '"></span>' . when($seen)
-            . '</td><td class="opt">' . h($d['info']) . '</td><td class="opt">' . h($d['app_version']) . '</td><td class="lim">'
+            . '</td><td class="opt">' . h($d['info']) . (network_label($d) !== '' ? '<small class="sub">' . h(network_label($d)) . '</small>' : '')
+            . '</td><td class="opt">' . h($d['app_version']) . '</td><td class="lim">'
             . limits_summary($d, false) . '</td><td class="opt lim">'
             . ($d['clients_restricted'] ? count(linked_ids('device_id', (int) $d['id'])) . ' clients only' : 'all clients')
             . ((int) $d['priority'] === 2 ? ' · backup after ' . duration((int) $d['backup_delay']) : '')
@@ -936,7 +945,8 @@ function device_sums(array $d): array
     $online = $seen !== null && time() - (int) $seen < max(60, (int) config()['poll_seconds'] * 6);
     return [
         'sum_phone_main' => ($d['active'] ? 'active' : '<span class="warn">suspended</span>') . ' · '
-            . ($online ? 'online' : 'offline') . ', last contact ' . when($seen) . ' · app ' . h($d['app_version'] ?: '—'),
+            . ($online ? 'online' : 'offline') . ', last contact ' . when($seen) . ' · app ' . h($d['app_version'] ?: '—')
+            . (network_label($d) !== '' ? ' · ' . h(network_label($d)) : ''),
         'sum_phone_clients' => $d['clients_restricted'] ? ($clients ? 'only ' . h(implode(', ', $clients)) : '<span class="warn">no client ticked</span>')
             : 'all clients',
         'sum_phone_limits' => limits_summary($d, false) . ' · ' . usage('device_id', (int) $d['id'])['limit_day'] . ' SMS in 24 h',
@@ -1019,7 +1029,8 @@ function device_page(string $self, array $d, ?array $flash): string
             . ($d['active'] ? 'active' : 'suspended') . '" disabled><button form="device-toggle"'
             . ($d['active'] ? ' class="danger">Suspend' : ' class="go">Resume') . '</button></div></div>'
             . '<label>Device key<input value="' . h($d['device_key'] ?: '—') . '" disabled><small>identifies the phone when it pairs again</small></label>'
-            . '<label>App · last contact<input value="' . h($d['app_version'] . ' · ' . when($d['last_seen_at'])) . '" disabled></label></div>'
+            . '<label>App · last contact<input value="' . h($d['app_version'] . ' · ' . when($d['last_seen_at'])) . '" disabled></label>'
+            . '<label>Mobile network<input value="' . h(network_label($d) ?: '—') . '" disabled><small>as the phone last reported it</small></label></div>'
             . '<div class="cardfoot"><p class="muted oneline">The phone signs in with the token it received when it was paired.</p>'
             . '<button form="device-delete" class="danger">Remove phone</button></div>', $sums['sum_phone_main']],
             ['phone.clients', link_fields('Clients', 'All clients', 'Only these clients', (bool) $d['clients_restricted'],

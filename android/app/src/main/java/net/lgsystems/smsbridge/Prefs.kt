@@ -38,6 +38,31 @@ class Prefs(private val context: Context) {
         get() = p.getString("last_error", "") ?: ""
         set(v) = p.edit().putString("last_error", v).apply()
 
+    /** Paused by the user: the service stays on but does not ask the server for messages. */
+    var paused: Boolean
+        get() = p.getBoolean("paused", false)
+        set(v) = p.edit().putBoolean("paused", v).apply()
+    var startOnBoot: Boolean
+        get() = p.getBoolean("start_on_boot", true)
+        set(v) = p.edit().putBoolean("start_on_boot", v).apply()
+    var countsInNotification: Boolean
+        get() = p.getBoolean("counts_in_notification", true)
+        set(v) = p.edit().putBoolean("counts_in_notification", v).apply()
+    var keepScreenOn: Boolean
+        get() = p.getBoolean("keep_screen_on", false)
+        set(v) = p.edit().putBoolean("keep_screen_on", v).apply()
+    /** Days the activity list is kept (1, 7 or 30). */
+    var activityDays: Int
+        get() = p.getInt("activity_days", 7)
+        set(v) = p.edit().putInt("activity_days", v).apply()
+    var serverVersion: String
+        get() = p.getString("server_version", "") ?: ""
+        set(v) = p.edit().putString("server_version", v).apply()
+    /** The phone's limits and usage as the server last sent them (JSON object, "" = none yet). */
+    var phoneUsage: String
+        get() = p.getString("phone_usage", "") ?: ""
+        set(v) = p.edit().putString("phone_usage", v).apply()
+
     val paired get() = server.isNotEmpty() && token.isNotEmpty()
 
     /**
@@ -80,6 +105,7 @@ class Prefs(private val context: Context) {
     }
 
     fun forget() {
-        p.edit().remove("token").remove("reports").putBoolean("enabled", false).apply()
+        p.edit().remove("token").remove("reports").remove("phone_usage").remove("server_version")
+            .putBoolean("enabled", false).putBoolean("paused", false).apply()
     }
 }

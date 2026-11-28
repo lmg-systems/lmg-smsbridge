@@ -28,7 +28,16 @@ class SmsResultReceiver : BroadcastReceiver() {
                     status >= 0x40 -> "undelivered"
                     else -> return
                 }
-                Prefs(context).addReport(id, report, if (report == "undelivered") "TP-Status $status" else "")
+                val prefs = Prefs(context)
+                prefs.addReport(id, report, if (report == "undelivered") "TP-Status $status" else "")
+                prefs.increment(report, GatewayService.today())
+                val masked = intent.getStringExtra("masked") ?: "the recipient"
+                if (report == "delivered") {
+                    ActivityLog.add(context, ActivityLog.Kind.OK, "Delivered to $masked", "the operator confirmed it")
+                } else {
+                    ActivityLog.add(context, ActivityLog.Kind.ERROR, "Not delivered to $masked", "the operator gave up (status $status)")
+                }
+                StatusStore.step(id, 3, failed = report != "delivered")
                 GatewayService.wake()
             }
         }

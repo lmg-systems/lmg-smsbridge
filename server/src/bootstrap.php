@@ -165,6 +165,12 @@ function migrations(): array
         "ALTER TABLE $t ADD COLUMN window_end VARCHAR(5) NOT NULL DEFAULT ''",
     ];
     return [
+        8 => [
+            // The mobile network the phone reports with each request: operator, type (LTE, 5G…), signal 0–4.
+            "ALTER TABLE devices ADD COLUMN operator VARCHAR(64) NOT NULL DEFAULT ''",
+            "ALTER TABLE devices ADD COLUMN net_type VARCHAR(16) NOT NULL DEFAULT ''",
+            'ALTER TABLE devices ADD COLUMN signal_level INT NULL',
+        ],
         7 => [
             // Messages sent from the admin page: origin 'admin'; without a client (client_id 0) when sent from the
             // dashboard or a phone's page. A message pinned to a phone is only sent through that phone.

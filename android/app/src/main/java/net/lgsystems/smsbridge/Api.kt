@@ -26,8 +26,10 @@ class Api(server: String, private val token: String = "") {
         post("/device/v1/hello", JSONObject().put("name", name).put("device_key", deviceKey)
             .put("app_version", BuildConfig.VERSION_NAME))
 
-    fun next(info: String): JSONObject =
-        post("/device/v1/next", JSONObject().put("app_version", BuildConfig.VERSION_NAME).put("info", info))
+    /** Asks for the next message; also tells the server the battery and the mobile network. */
+    fun next(info: String, network: JSONObject?): JSONObject =
+        post("/device/v1/next", JSONObject().put("app_version", BuildConfig.VERSION_NAME).put("info", info)
+            .apply { if (network != null) put("network", network) })
 
     fun report(id: String, status: String, error: String): JSONObject =
         post("/device/v1/messages/$id/status", JSONObject().put("status", status).put("error", error))

@@ -94,18 +94,29 @@ uses the Android ID, because Android 10 and later do not let ordinary apps read 
 The Android ID survives reinstalls and updates, and changes only on a factory reset.
 
 **Name.** `POST /device/v1/hello` `{"name": "Office phone", "device_key": "…", "app_version": "0.2.0"}`
-→ `{"device_id": 3, "name": "Office phone", "alias": "Desk"}`. The app sends it when it
-starts and when the user changes the phone's name. The administrator may set an alias
+→ `{"device_id": 3, "name": "Office phone", "alias": "Desk", "server_version": "1.0.0"}`. The app sends it when it
+starts and when the user changes the phone's name, and also to keep in touch while the phone has no
+mobile network (it then takes no messages). The administrator may set an alias
 on the server, which is shown instead of the phone's own name.
 
-**Next message.** `POST /device/v1/next` `{"app_version": "0.1.0", "info": "battery 87%, charging"}`
+**Next message.** `POST /device/v1/next`
+`{"app_version": "0.2.3", "info": "battery 87%, charging", "network": {"operator": "Carrier", "type": "LTE", "signal": 3}}`
+
+`network` is optional: the operator's name, the network type (`2G`, `3G`, `LTE`, `5G`) and the
+signal level from 0 to 4, as Android reports them for the SIM used for SMS. The admin page shows them.
 
 ```json
-{"message": {"id": "9f2c…", "to": "+351912345678", "text": "Código: 123456"}, "retry_after": 0}
+{"message": {"id": "9f2c…", "to": "+351912345678", "text": "Código: 123456", "client": "myapp"},
+ "retry_after": 0,
+ "phone": {"limit_hour": 0, "used_hour": 3, "limit_day": 200, "used_day": 12, "limit_week": 0, "used_week": 40,
+           "limit_month": 0, "used_month": 150, "min_interval": 10, "window": ""},
+ "server_version": "1.0.0"}
 ```
 
-or `{"message": null, "retry_after": 5}`. The app waits `retry_after` seconds
-before asking again; with a message, it sends it and asks again at once.
+or `{"message": null, "retry_after": 5, "phone": {…}, "server_version": "1.0.0"}`. The app waits `retry_after` seconds
+before asking again; with a message, it sends it and asks again at once. `client` is the username of
+the message's client (`admin` for one sent from the admin page). `phone` carries this phone's limits
+(0 = no limit), the SMS parts it used in each window and its sending window, for the app's own display.
 
 **Usage limits.** Each client and each phone has, set in the admin page:
 

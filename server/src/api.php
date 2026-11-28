@@ -247,7 +247,7 @@ function device_hello(): void
         q('UPDATE devices SET device_key = ? WHERE id = ?', [$key, $d['id']]);
     }
     update_device_slug(row('SELECT * FROM devices WHERE id = ?', [$d['id']]));
-    json_response(200, ['device_id' => (int) $d['id'], 'name' => $name, 'alias' => $d['alias']]);
+    json_response(200, ['device_id' => (int) $d['id'], 'name' => $name, 'alias' => $d['alias'], 'server_version' => VERSION]);
 }
 
 function device_next(): void
@@ -257,11 +257,31 @@ function device_next(): void
         return;
     }
     $b = json_body();
-    q('UPDATE devices SET last_seen_at = ?, app_version = ?, info = ? WHERE id = ?', [time(),
+    // The mobile network, when the app sends it: {"operator": "…", "type": "LTE", "signal": 0–4}.
+    $net = is_array($b['network'] ?? null) ? $b['network'] : [];
+    $signal = isset($net['signal']) && is_numeric($net['signal']) ? max(0, min(4, (int) $net['signal'])) : null;
+    q('UPDATE devices SET last_seen_at = ?, app_version = ?, info = ?, operator = ?, net_type = ?, signal_level = ? WHERE id = ?', [time(),
         mb_substr((string) ($b['app_version'] ?? $d['app_version']), 0, 32),
-        mb_substr((string) ($b['info'] ?? ''), 0, 255), $d['id']]);
+        mb_substr((string) ($b['info'] ?? ''), 0, 255),
+        mb_substr(trim((string) ($net['operator'] ?? '')), 0, 64),
+        mb_substr(preg_replace('/[^A-Za-z0-9+ .-]/', '', (string) ($net['type'] ?? '')), 0, 16),
+        $signal, $d['id']]);
     [$message, $retry] = lease_next($d);
-    json_response(200, ['message' => $message, 'retry_after' => $retry]);
+    if ($message !== null) {
+        // Which client it is for, shown in the app's activity ("admin" = sent from the admin page).
+        $message['client'] = (string) (val('SELECT c.username FROM messages m LEFT JOIN clients c ON c.id = m.client_id WHERE m.uid = ?',
+            [$message['id']]) ?? 'admin');
+    }
+    // The phone's own limits and what it used, for the app's "12 / 200 today" (0 = no limit).
+    $d = row('SELECT * FROM devices WHERE id = ?', [$d['id']]);
+    $used = usage('device_id', (int) $d['id']);
+    $phone = ['min_interval' => (int) $d['min_interval'], 'window' => $d['window_start'] !== '' && $d['window_end'] !== ''
+        ? $d['window_start'] . '–' . $d['window_end'] : ''];
+    foreach (['hour' => 'limit_hour', 'day' => 'limit_day', 'week' => 'limit_week', 'month' => 'limit_month'] as $k => $f) {
+        $phone["limit_$k"] = (int) $d[$f];
+        $phone["used_$k"] = $used[$f];
+    }
+    json_response(200, ['message' => $message, 'retry_after' => $retry, 'phone' => $phone, 'server_version' => VERSION]);
 }
 
 function device_status(string $uid): void

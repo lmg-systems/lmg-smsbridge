@@ -112,9 +112,15 @@ try {
     [$c] = http('POST', "$base/device/v1/next", [], ['Authorization: Bearer nope']);
     check($c === 401, 'bad token → 401');
 
-    [$c, , $j] = http('POST', "$base/device/v1/next", ['info' => 'battery 90%'], $tok);
+    [$c, , $j] = http('POST', "$base/device/v1/next", ['info' => 'battery 90%',
+        'network' => ['operator' => 'Carrier', 'type' => 'LTE', 'signal' => 9]], $tok);
     check($c === 200 && $j['message']['id'] === $kid && $j['message']['text'] === 'Código: 123456'
-        && $j['message']['to'] === '+351912345678', 'next → first message (FIFO, UTF-8)');
+        && $j['message']['to'] === '+351912345678' && $j['message']['client'] === 'myapp', 'next → first message (FIFO, UTF-8), with its client');
+    $dv = row("SELECT * FROM devices WHERE name = 'Teste'");
+    check($dv['operator'] === 'Carrier' && $dv['net_type'] === 'LTE' && (int) $dv['signal_level'] === 4,
+        'next stores the mobile network (signal capped at 4)');
+    check(isset($j['phone']['limit_day'], $j['phone']['used_day'], $j['phone']['min_interval']) && $j['phone']['used_day'] === 1
+        && $j['server_version'] === \SmsBridge\VERSION, 'next answers with the phone\'s limits and usage');
     [$c, , $j] = http('POST', "$base/device/v1/messages/$kid/status", ['status' => 'sent'], $tok);
     check($c === 200, 'report sent');
     [$c] = http('POST', "$base/device/v1/messages/$kid/status", ['status' => 'sent'], $tok);

@@ -7,9 +7,8 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.ServiceInfo
-import android.os.BatteryManager
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -19,13 +18,16 @@ import java.util.Locale
 
 /**
  * The gateway loop: report pending results, ask the server for the next message,
- * send it, report it, repeat. Runs as a foreground service while it is on.
+ * send it, report it, repeat. Runs as a foreground service while it is on; while paused
+ * it stays on but does not ask for messages.
  */
 class GatewayService : Service() {
 
     companion object {
         private const val CHANNEL = "gateway"
         private const val NOTIFICATION = 1
+        private const val ACTION_PAUSE = "net.lgsystems.smsbridge.PAUSE"
+        private const val ACTION_RESUME = "net.lgsystems.smsbridge.RESUME"
         private val lock = Object()
         @Volatile private var running = false
         @Volatile private var wakeRequested = false
@@ -38,9 +40,20 @@ class GatewayService : Service() {
             running = false
             wake()
             context.stopService(Intent(context, GatewayService::class.java))
+            StatusStore.set(Phase.STOPPED)
         }
 
-        /** Ends the current wait at once (new delivery report, stop request). */
+        /** Pauses or resumes asking for messages (the service stays on). */
+        fun setPaused(context: Context, paused: Boolean) {
+            val prefs = Prefs(context)
+            if (prefs.paused == paused) return
+            prefs.paused = paused
+            ActivityLog.add(context, ActivityLog.Kind.NEUTRAL, if (paused) "Paused" else "Resumed",
+                if (paused) "no messages are asked for until you resume" else "")
+            wake()
+        }
+
+        /** Ends the current wait at once (new delivery report, Check now, pause, stop). */
         fun wake() {
             synchronized(lock) {
                 wakeRequested = true
@@ -67,7 +80,11 @@ class GatewayService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val n = notification(getString(R.string.state_starting))
+        when (intent?.action) {
+            ACTION_PAUSE -> setPaused(this, true)
+            ACTION_RESUME -> setPaused(this, false)
+        }
+        val n = notification()
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(NOTIFICATION, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
@@ -75,6 +92,7 @@ class GatewayService : Service() {
         }
         if (worker?.isAlive != true) {
             running = true
+            StatusStore.set(Phase.STARTING)
             wakeLock = (getSystemService(POWER_SERVICE) as PowerManager)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "smsbridge:gateway").apply { acquire() }
             worker = Thread({ loop() }, "gateway").apply { start() }
@@ -86,7 +104,7 @@ class GatewayService : Service() {
         running = false
         wake()
         wakeLock?.let { if (it.isHeld) it.release() }
-        prefs.state = getString(R.string.state_stopped)
+        StatusStore.set(Phase.STOPPED)
         super.onDestroy()
     }
 
@@ -94,62 +112,135 @@ class GatewayService : Service() {
         val sender = SmsSender(this)
         var failures = 0
         var greeted = false
+        var lastProblem: Phase? = null
         while (running) {
+            if (prefs.paused) {
+                setPhase(Phase.PAUSED)
+                pause(3600)
+                continue
+            }
             val api = Api(prefs.server, prefs.token)
             var delay: Int
+            val network = DeviceInfo.network(this)
             try {
                 if (!greeted) {
                     // Tells the server this phone's name and app version once per start.
-                    prefs.alias = api.hello(prefs.deviceName, prefs.deviceKey).optString("alias")
+                    val hello = api.hello(prefs.deviceName, prefs.deviceKey)
+                    prefs.alias = hello.optString("alias")
+                    prefs.serverVersion = hello.optString("server_version")
                     greeted = true
                 }
                 flushReports(api)
-                val answer = api.next(info())
+                if (!network.hasService) {
+                    // No mobile network: a message taken now would only fail. Keep in touch, take none.
+                    val started = System.currentTimeMillis()
+                    api.hello(prefs.deviceName, prefs.deviceKey)
+                    StatusStore.contact(System.currentTimeMillis() - started)
+                    prefs.lastContact = System.currentTimeMillis()
+                    if (lastProblem != Phase.NO_NETWORK) {
+                        ActivityLog.add(this, ActivityLog.Kind.WARN, "No mobile network",
+                            if (network.airplane) "airplane mode is on" else "no signal — messages wait on the server")
+                    }
+                    lastProblem = Phase.NO_NETWORK
+                    failures = 0
+                    setPhase(Phase.NO_NETWORK, nextTryAt = System.currentTimeMillis() + 15_000)
+                    pause(15)
+                    continue
+                }
+                val started = System.currentTimeMillis()
+                val answer = api.next(info(), network.toJson())
+                StatusStore.contact(System.currentTimeMillis() - started)
                 prefs.lastContact = System.currentTimeMillis()
                 prefs.lastError = ""
+                answer.optJSONObject("phone")?.let { prefs.phoneUsage = it.toString() }
+                answer.optString("server_version").takeIf { it.isNotEmpty() }?.let { prefs.serverVersion = it }
+                if (lastProblem == Phase.NO_NETWORK) {
+                    ActivityLog.add(this, ActivityLog.Kind.OK, "Mobile network back", listOf(network.operator, network.type).filter { it.isNotEmpty() }.joinToString(" · "))
+                } else if (failures > 0 || lastProblem != null) {
+                    ActivityLog.add(this, ActivityLog.Kind.OK, "Server answers again",
+                        if (failures > 0) "after $failures ${if (failures == 1) "try" else "tries"}" else "")
+                }
                 failures = 0
+                lastProblem = null
                 val msg = answer.optJSONObject("message")
                 if (msg == null) {
                     delay = answer.optInt("retry_after", 5)
-                    setState(getString(R.string.state_waiting))
+                    setPhase(Phase.ONLINE, nextTryAt = System.currentTimeMillis() + delay * 1000L)
                 } else {
-                    val id = msg.getString("id")
-                    setState(getString(R.string.state_sending, msg.getString("to")))
-                    val error = sender.send(id, msg.getString("to"), msg.getString("text"))
-                    prefs.addReport(id, if (error == null) "sent" else "failed", error ?: "")
-                    prefs.increment(if (error == null) "sent" else "failed", today())
-                    if (error != null) prefs.lastError = getString(R.string.error_sms, error)
-                    flushReports(api)
+                    send(api, sender, msg)
                     delay = 0
                 }
             } catch (e: ApiException) {
                 if (e.code == 403 || e.code == 429) {
                     // Suspended by the administrator, or this address is locked out: wait, stay paired.
+                    val phase = if (e.code == 403) Phase.SUSPENDED else Phase.LOCKED
+                    if (lastProblem != phase) {
+                        ActivityLog.add(this, ActivityLog.Kind.WARN,
+                            if (e.code == 403) "Suspended on the server" else "Locked out by the server",
+                            if (e.code == 403) "the administrator can resume this phone" else "too many failed attempts from this address")
+                    }
+                    lastProblem = phase
                     prefs.lastError = getString(R.string.error_server, e.code, e.message ?: "")
-                    setState(getString(if (e.code == 403) R.string.state_suspended else R.string.state_locked))
-                    pause(if (e.retryAfter > 0) minOf(e.retryAfter, 900) else 60)
+                    val wait = if (e.retryAfter > 0) minOf(e.retryAfter, 900) else 60
+                    setPhase(phase, nextTryAt = System.currentTimeMillis() + wait * 1000L)
+                    pause(wait)
                     continue
                 }
                 failures++
                 prefs.lastError = getString(R.string.error_server, e.code, e.message ?: "")
-                setState(getString(R.string.state_error))
                 if (e.code == 401) {
                     // The phone was removed in the admin page: stop and ask to pair again.
+                    ActivityLog.add(this, ActivityLog.Kind.ERROR, "Removed from the server", "pair this phone again to use it")
                     prefs.forget()
                     running = false
+                    StatusStore.set(Phase.STOPPED)
                     stopSelf()
                     return
                 }
                 delay = backoff(failures)
+                if (failures == 1) ActivityLog.add(this, ActivityLog.Kind.WARN, "Server error ${e.code}", e.message ?: "")
+                lastProblem = Phase.SERVER_ERROR
+                setPhase(Phase.SERVER_ERROR, e.message ?: "", System.currentTimeMillis() + delay * 1000L)
             } catch (e: Exception) {
                 failures++
                 prefs.lastError = getString(R.string.error_network, e.message ?: e.javaClass.simpleName)
-                setState(getString(R.string.state_offline))
                 delay = backoff(failures)
+                if (failures == 1) {
+                    ActivityLog.add(this, ActivityLog.Kind.WARN, "Server did not answer", e.message ?: e.javaClass.simpleName)
+                }
+                lastProblem = Phase.SERVER_UNREACHABLE
+                setPhase(Phase.SERVER_UNREACHABLE, e.message ?: "", System.currentTimeMillis() + delay * 1000L)
             }
             if (api.server != prefs.server) prefs.server = api.server   // moved to https://
             if (delay > 0) pause(delay)
         }
+    }
+
+    private fun send(api: Api, sender: SmsSender, msg: org.json.JSONObject) {
+        val id = msg.getString("id")
+        val to = msg.getString("to")
+        val masked = maskNumber(to)
+        val client = msg.optString("client")
+        StatusStore.message(MessageProgress(masked, client, 1))
+        ActivityLog.add(this, ActivityLog.Kind.INFO, "Message received from the server",
+            if (client.isNotEmpty()) "client $client" else "")
+        setPhase(Phase.SENDING)
+        val started = System.currentTimeMillis()
+        val error = sender.send(id, to, msg.getString("text"))
+        val secs = String.format(Locale.US, "%.1f", (System.currentTimeMillis() - started) / 1000.0)
+        prefs.addReport(id, if (error == null) "sent" else "failed", error ?: "")
+        prefs.increment(if (error == null) "sent" else "failed", today())
+        if (error == null) {
+            StatusStore.step(id, 2)
+            ActivityLog.add(this, ActivityLog.Kind.INFO, "Sent to the operator",
+                "${sender.lastParts} SMS part${if (sender.lastParts == 1) "" else "s"} · $secs s · to $masked")
+        } else {
+            prefs.lastError = getString(R.string.error_sms, error)
+            StatusStore.step(id, 2, failed = true)
+            ActivityLog.add(this, ActivityLog.Kind.ERROR, "Not sent to $masked", SmsSender.describe(error))
+        }
+        flushReports(api)
+        StatusStore.step(id, 4, failed = error != null)
     }
 
     private fun backoff(failures: Int) = minOf(5 * (1 shl minOf(failures - 1, 4)), 60)
@@ -179,29 +270,53 @@ class GatewayService : Service() {
     }
 
     private fun info(): String {
-        val b = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return ""
-        val level = b.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) * 100 / maxOf(b.getIntExtra(BatteryManager.EXTRA_SCALE, 100), 1)
-        val plugged = b.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
-        return "battery $level%" + if (plugged) ", charging" else ", not charging"
+        val b = DeviceInfo.battery(this) ?: return ""
+        return "battery ${b.level}%" + if (b.charging) ", charging" else ", not charging"
     }
 
-    private fun setState(state: String) {
-        prefs.state = state
-        if (!running) return
+    private fun setPhase(phase: Phase, detail: String = "", nextTryAt: Long = 0) {
+        StatusStore.set(phase, detail, nextTryAt)
+        if (running) getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification())
+    }
+
+    private fun notification(): Notification {
+        val status = StatusStore.status.value
         val day = today()
-        val text = "$state · " + getString(R.string.sent_today, prefs.count("sent", day))
-        getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification(text))
-    }
-
-    private fun notification(text: String): Notification {
+        val sent = prefs.count("sent", day)
+        val title = phaseTitle(status.phase) + if (prefs.countsInNotification && status.phase in
+            setOf(Phase.ONLINE, Phase.SENDING, Phase.PAUSED)) " · $sent sent today" else ""
+        val text = if (prefs.countsInNotification) {
+            "${prefs.count("delivered", day)} delivered, ${prefs.count("failed", day)} failed"
+        } else ""
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE)
+        val paused = prefs.paused
+        val toggle = PendingIntent.getService(this, 1,
+            Intent(this, GatewayService::class.java).setAction(if (paused) ACTION_RESUME else ACTION_PAUSE),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat)
-            .setContentTitle(getString(R.string.app_name))
+            .setContentTitle(title)
             .setContentText(text)
             .setContentIntent(open)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .addAction(Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_stat),
+                if (paused) "Resume" else "Pause", toggle).build())
             .build()
     }
+}
+
+/** Short name of a phase, as the notification and the main screen show it. */
+fun phaseTitle(phase: Phase): String = when (phase) {
+    Phase.STOPPED -> "Stopped"
+    Phase.STARTING -> "Starting"
+    Phase.ONLINE -> "Online"
+    Phase.SENDING -> "Sending"
+    Phase.PAUSED -> "Paused"
+    Phase.NO_NETWORK -> "No mobile network"
+    Phase.SERVER_UNREACHABLE -> "Server unreachable"
+    Phase.SERVER_ERROR -> "Server error"
+    Phase.SUSPENDED -> "Suspended on the server"
+    Phase.LOCKED -> "Locked out"
 }
