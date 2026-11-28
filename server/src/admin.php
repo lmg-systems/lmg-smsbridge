@@ -130,7 +130,9 @@ function admin(string $base, string $sub = ''): void
         page('Admin password · LG-smsBridge', password_page($self, $flash));
     } elseif ($parts[0] === 'live' && count($parts) === 1) {
         session_write_close();
-        json_response(200, live_parts($self));
+        $client = ($_GET['client'] ?? '') !== '' ? row('SELECT * FROM clients WHERE username = ?', [(string) $_GET['client']]) : null;
+        $device = ($_GET['phone'] ?? '') !== '' ? row('SELECT * FROM devices WHERE slug = ?', [(string) $_GET['phone']]) : null;
+        json_response(200, $client || $device ? ['stats' => stats_html($self, $client, $device)] : live_parts($self));
     } elseif ($parts[0] === 'history' && count($parts) === 1) {
         page('History · LG-smsBridge', history($self, $flash));
     } elseif ($parts[0] === 'clients' && count($parts) === 2 && ($c = row('SELECT * FROM clients WHERE username = ?', [$key]))) {
@@ -303,7 +305,10 @@ function admin_action(string $self, string $action): ?array
                 return ['err', 'The backup delay must be 0–86400 seconds and the weight 1–100.'];
             }
             save_row('devices', $id, $v);
-            save_links('device_id', $id, $_POST['links'] ?? []);
+            // With "All clients" the boxes are off and not sent; the links stay, as clients limited to some phones use them.
+            if ($v['clients_restricted']) {
+                save_links('device_id', $id, $_POST['links'] ?? []);
+            }
             // The address follows the name shown for the phone.
             $slug = update_device_slug(row('SELECT * FROM devices WHERE id = ?', [$id]));
             return ['ok', 'Phone saved.', $self . '/phones/' . rawurlencode($slug),
@@ -334,7 +339,10 @@ function admin_action(string $self, string $action): ?array
             $v['name'] = mb_substr($name, 0, 100);
             $v['phones_restricted'] = ($_POST['restricted'] ?? '') === '1' ? 1 : 0;
             save_row('clients', $id, $v);
-            save_links('client_id', $id, $_POST['links'] ?? []);
+            // With "Any phone" the boxes are off and not sent; the links stay, as phones limited to some clients use them.
+            if ($v['phones_restricted']) {
+                save_links('client_id', $id, $_POST['links'] ?? []);
+            }
             return ['ok', 'Client saved.', null, 'Client: ' . $v['name']];
         case 'client_reset':
             $pass = bin2hex(random_bytes(16));
@@ -417,17 +425,22 @@ function save_links(string $col, int $id, mixed $ids): void
  */
 function link_fields(string $title, string $all, string $only, bool $restricted, array $items, array $linked, string $note): string
 {
-    $html = '<h2>' . h($title) . '</h2><div class="choice"><label class="opt-line"><input type="radio" name="restricted" value="0"'
+    // "All" on its own line; the boxes sit under "Only these" and only count (and can only be changed) when it is chosen.
+    $html = '<h2>' . h($title) . '</h2><div class="choice links"><label class="opt-line"><input type="radio" name="restricted" value="0"'
         . ($restricted ? '' : ' checked') . '> ' . h($all) . '</label><label class="opt-line"><input type="radio" name="restricted" value="1"'
-        . ($restricted ? ' checked' : '') . '> ' . h($only) . '</label></div><div class="checks">';
+        . ($restricted ? ' checked' : '') . '> ' . h($only) . '</label><div class="checks">';
     if (!$items) {
         $html .= '<span class="muted">None yet.</span>';
     }
     foreach ($items as $id => $label) {
         $html .= '<label class="opt-line"><input type="checkbox" name="links[]" value="' . (int) $id . '"'
-            . (in_array((int) $id, $linked, true) ? ' checked' : '') . '> ' . h($label) . '</label>';
+            . (in_array((int) $id, $linked, true) ? ' checked' : '') . ($restricted ? '' : ' disabled') . '> ' . h($label) . '</label>';
     }
-    return $html . '</div><p class="muted">' . $note . '</p>';
+    return $html . '</div></div><p class="muted">' . $note . '</p>'
+        . '<script>(function(){var box=document.currentScript.previousElementSibling.previousElementSibling;'
+        . 'box.querySelectorAll("input[name=restricted]").forEach(function(r){r.addEventListener("change",function(){'
+        . 'var on=box.querySelector("input[name=restricted][value=\"1\"]").checked;'
+        . 'box.querySelectorAll(".checks input").forEach(function(c){c.disabled=!on})})})})();</script>';
 }
 
 function csrf_field(): string
@@ -444,6 +457,16 @@ function form(string $self, string $action, string $label, array $hidden = [], s
         $f .= '<input type="hidden" name="' . h($k) . '" value="' . h($v) . '">';
     }
     return $f . '<button class="' . h($class) . '">' . h($label) . '</button></form>';
+}
+
+/** A form with no visible fields, sent by a button elsewhere on the page (form="id"); optionally asks first. */
+function hidden_form(string $self, string $id, string $action, int $rowId, string $confirm = '', string $ok = '', string $okClass = ''): string
+{
+    return '<form method="post" action="' . h($self) . '" id="' . h($id) . '" hidden'
+        . ($confirm !== '' ? ' data-confirm="' . h($confirm) . '" data-confirm-ok="' . h($ok) . '"'
+            . ($okClass !== '' ? ' data-confirm-class="' . h($okClass) . '"' : '') : '') . '>' . csrf_field()
+        . '<input type="hidden" name="action" value="' . h($action) . '"><input type="hidden" name="id" value="' . $rowId . '">'
+        . '<input type="hidden" name="back" value="' . h($_SERVER['REQUEST_URI'] ?? $self) . '"></form>';
 }
 
 function flash_html(?array $flash): string
@@ -567,20 +590,33 @@ function dashboard(string $self, ?array $flash): string
 }
 
 /**
+ * The counters by status, of all messages, of one client's or of one phone's. Each one opens the
+ * history with that status (and client or phone).
+ */
+function stats_html(string $self, ?array $client = null, ?array $device = null): string
+{
+    $counts = [];
+    [$where, $params, $filter] = $client ? [' WHERE client_id = ?', [$client['id']], ['client' => $client['username']]]
+        : ($device ? [' WHERE device_id = ?', [$device['id']], ['phone' => $device['slug']]] : ['', [], []]);
+    foreach (q('SELECT status, COUNT(*) AS n FROM messages' . $where . ' GROUP BY status', $params)->fetchAll() as $r) {
+        $counts[$r['status']] = (int) $r['n'];
+    }
+    $html = '';
+    foreach (['queued' => 'Queued', 'leased' => 'On phone', 'sent' => 'Sent', 'delivered' => 'Delivered',
+                 'failed' => 'Failed', 'expired' => 'Expired'] as $k => $label) {
+        $url = "$self/history?" . http_build_query(['status' => $k] + $filter);
+        $html .= '<a href="' . h($url) . '"><b>' . ($counts[$k] ?? 0) . '</b><span>' . $label . '</span></a>';
+    }
+    return $html;
+}
+
+/**
  * The parts of the dashboard that change by themselves (counters, clients, phones, latest messages),
  * as HTML. The dashboard shows them, and /admin/live sends them again every few seconds.
  */
 function live_parts(string $self): array
 {
-    $counts = [];
-    foreach (q('SELECT status, COUNT(*) AS n FROM messages GROUP BY status')->fetchAll() as $r) {
-        $counts[$r['status']] = (int) $r['n'];
-    }
-    $stats = '';
-    foreach (['queued' => 'Queued', 'leased' => 'On phone', 'sent' => 'Sent', 'delivered' => 'Delivered',
-                 'failed' => 'Failed', 'expired' => 'Expired'] as $k => $label) {
-        $stats .= '<div><b>' . ($counts[$k] ?? 0) . '</b><span>' . $label . '</span></div>';
-    }
+    $stats = stats_html($self);
 
     $clients = '<table><tr><th class="edit"></th><th>Name</th><th>Username</th>'
         . '<th>Limits</th><th class="opt">Phones</th><th>Queued</th></tr>';
@@ -642,7 +678,7 @@ function live_parts(string $self): array
  */
 function live_js(string $url): string
 {
-    return '<script>(function(){var url=' . json_encode($url) . ',state=document.getElementById("livestate"),'
+    return '<script>(function(){var url=' . json_encode($url) . ',state=document.getElementById("livestate")||{},'
         . 'timer=null,busy=false,last=Date.now(),fails=0;'
         . 'function tick(){clearTimeout(timer);if(document.hidden||busy)return;busy=true;'
         . 'fetch(url,{credentials:"same-origin",headers:{"X-Requested-With":"fetch"},cache:"no-store"})'
@@ -766,11 +802,19 @@ function client_page(string $self, array $c, ?array $flash): string
     $phones = array_column(array_map(fn($d) => ['id' => $d['id'], 'l' => device_label($d)],
         q("SELECT * FROM devices ORDER BY LOWER(CASE WHEN alias <> '' THEN alias ELSE name END), id")->fetchAll()), 'l', 'id');
     return '<header><h1>LG-smsBridge</h1><a href="' . h($self) . '">← Dashboard</a></header>' . flash_html($flash)
+        . '<section class="stats" data-live="stats" aria-label="Messages of this client">' . stats_html($self, $c) . '</section>'
+        . live_js("$self/live?client=" . rawurlencode($c['username']))
         . edit_cards($self, 'client_save', (int) $c['id'], client_url($self, $c), [
             '<h2>Client: ' . h($c['name']) . '</h2>'
             . '<div class="fields"><label>Name<input name="name" value="' . h($c['name']) . '" required></label>'
-            . '<label>Username<input value="' . h($c['username']) . '" disabled></label>'
-            . '<label>Status<input value="' . ($c['active'] ? 'active' : 'suspended') . '" disabled></label></div>',
+            // The two buttons belong to their own forms below (form="…"): this card is inside the autosave form.
+            . '<div class="field"><label for="c-user">Username</label><div class="withbtn"><input id="c-user" value="'
+            . h($c['username']) . '" disabled><button form="client-reset" class="plain">Reset password</button></div></div>'
+            . '<div class="field"><label for="c-status">Status</label><div class="withbtn"><input id="c-status" value="'
+            . ($c['active'] ? 'active' : 'suspended') . '" disabled><button form="client-toggle"'
+            . ($c['active'] ? ' class="danger">Suspend' : '>Resume') . '</button></div></div></div>'
+            . '<p class="muted oneline">The client signs in with its username and password (Kannel <code>username</code>/<code>password</code>, '
+            . 'or HTTP Basic on the JSON API).</p>',
             limit_fields($c, 'client_id', true),
             link_fields('Phones', 'Any phone', 'Only these phones', (bool) $c['phones_restricted'], $phones,
                 linked_ids('client_id', (int) $c['id']),
@@ -779,10 +823,10 @@ function client_page(string $self, array $c, ?array $flash): string
                 . (isset(stranded_clients()[(int) $c['id']]) ? ' <b class="warn">No active phone can send this client\'s messages now: '
                     . 'they wait in the queue until they expire.</b>' : '')),
         ])
-        . '<section class="card"><h2>Access</h2><p class="muted">The client signs in with its username and password '
-        . '(Kannel <code>username</code>/<code>password</code>, or HTTP Basic on the JSON API).</p><div class="actions split">'
-        . form($self, 'client_reset', 'New password', ['id' => $c['id']])
-        . form($self, 'client_toggle', $c['active'] ? 'Suspend' : 'Resume', ['id' => $c['id']], $c['active'] ? 'danger' : '') . '</div></section>'
+        . hidden_form($self, 'client-reset', 'client_reset', (int) $c['id'], 'Reset the password of “' . $c['name'] . '”? '
+            . 'The current password stops working at once: the application that uses it needs the new one.', 'Reset password')
+        . hidden_form($self, 'client-toggle', 'client_toggle', (int) $c['id'], $c['active'] ? 'Suspend “' . $c['name'] . '”? '
+            . 'It can no longer send until it is resumed; its queued messages wait.' : '', 'Suspend', 'danger')
         . '<section class="card"><h2>Delete client</h2><p class="muted">The client can no longer send. Its queued messages are '
         . 'cancelled; sent ones stay in the history until they are ' . (int) config()['retention_days'] . ' days old. '
         . 'This cannot be undone — to stop it for a while, use Suspend.</p>'
@@ -795,6 +839,8 @@ function client_page(string $self, array $c, ?array $flash): string
 function device_page(string $self, array $d, ?array $flash): string
 {
     return '<header><h1>LG-smsBridge</h1><a href="' . h($self) . '">← Dashboard</a></header>' . flash_html($flash)
+        . '<section class="stats" data-live="stats" aria-label="Messages of this phone">' . stats_html($self, null, $d) . '</section>'
+        . live_js("$self/live?phone=" . rawurlencode($d['slug']))
         . edit_cards($self, 'device_save', (int) $d['id'], device_url($self, $d), [
             '<h2>Phone: ' . h(device_label($d)) . '</h2>'
             . '<div class="fields"><label>Alias<input name="alias" value="' . h($d['alias']) . '" placeholder="' . h($d['name'])
@@ -868,6 +914,7 @@ function history(string $self, ?array $flash): string
         'status' => (string) ($_GET['status'] ?? ''),
         'to' => trim((string) ($_GET['to'] ?? '')),
         'client' => strtolower(trim((string) ($_GET['client'] ?? ''))),
+        'phone' => trim((string) ($_GET['phone'] ?? '')),
         'from' => (string) ($_GET['from'] ?? ''),
         'until' => (string) ($_GET['until'] ?? ''),
     ];
@@ -884,6 +931,10 @@ function history(string $self, ?array $flash): string
     if ($f['client'] !== '') {
         $where[] = 'm.client_id = (SELECT id FROM clients WHERE username = ?)';
         $params[] = $f['client'];
+    }
+    if ($f['phone'] !== '') {
+        $where[] = 'm.device_id = (SELECT id FROM devices WHERE slug = ?)';
+        $params[] = $f['phone'];
     }
     if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $f['from'])) {
         $where[] = 'm.created_at >= ?';
@@ -912,6 +963,10 @@ function history(string $self, ?array $flash): string
     foreach (q('SELECT username, name FROM clients ORDER BY LOWER(name), id')->fetchAll() as $c) {
         $clients .= $opt($c['username'], $c['name'], $f['client']);
     }
+    $phones = $opt('', 'All phones', $f['phone']);
+    foreach (q("SELECT * FROM devices ORDER BY LOWER(CASE WHEN alias <> '' THEN alias ELSE name END), id")->fetchAll() as $d) {
+        $phones .= $opt((string) $d['slug'], device_label($d), $f['phone']);
+    }
     $query = array_filter($f, fn($v) => $v !== '');
     $here = "$self/history";
 
@@ -923,6 +978,7 @@ function history(string $self, ?array $flash): string
         . '<label>Status<select name="status">' . $status . '</select></label>'
         . '<label>Number<input name="to" value="' . h($f['to']) . '" placeholder="+1…"></label>'
         . '<label>Client<select name="client">' . $clients . '</select></label>'
+        . '<label>Phone<select name="phone">' . $phones . '</select></label>'
         . '<label>From<input type="date" name="from" value="' . h($f['from']) . '"></label>'
         . '<label>Until<input type="date" name="until" value="' . h($f['until']) . '"></label>'
         . '<div class="fbtn"><button>Filter</button><a href="' . h("$self/history") . '">Clear</a></div></form>'
@@ -969,7 +1025,11 @@ function page(string $title, string $body): void
         . '.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:4px 14px}'
         . '.ok,.err{padding:10px 14px;border-radius:8px}.ok{background:#e7f6ec;color:var(--ok)}.err{background:#fdecea;color:var(--err)}'
         . 'code.big{font-size:22px;letter-spacing:2px}'
-        . '.stats{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin-top:16px}.stats div{background:#fff;border:1px solid var(--bd);border-radius:10px;padding:10px;text-align:center}'
+        . '.field{display:grid;gap:4px;margin-bottom:12px;font-size:14px;align-content:start}.field label{display:block;margin:0}'
+        . '.withbtn{display:flex;gap:8px}.withbtn input{flex:1 1 auto;width:0}.withbtn button{flex:none}'
+        . 'section p.oneline{max-width:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}'
+        . '@media(max-width:700px){section p.oneline{white-space:normal}}'
+        . '.stats{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin-top:16px}.stats>*{display:block;background:#fff;border:1px solid var(--bd);border-radius:10px;padding:10px;text-align:center;color:var(--fg)}.stats a:hover{border-color:var(--ac)}'
         . '.stats b{display:block;font-size:22px}.stats span{color:var(--mut);font-size:13px}'
         . '.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}.dot.on{background:var(--ok)}.dot.off{background:#c4c9d2}'
         . '.st{padding:2px 8px;border-radius:10px;font-size:12px;background:#eef0f3;white-space:nowrap}.st.delivered,.st.sent{background:#e7f6ec;color:var(--ok)}'
@@ -982,7 +1042,7 @@ function page(string $title, string $body): void
         . 'dialog{border:1px solid var(--bd);border-radius:12px;padding:0;max-width:min(440px,90vw);'
         . 'box-shadow:0 12px 40px rgba(16,24,40,.25);color:var(--fg)}dialog::backdrop{background:rgba(16,24,40,.45)}'
         . 'dialog form{padding:20px 22px}dialog p{margin:0 0 18px}.dlg-actions{display:flex;justify-content:flex-end;gap:8px}'
-        . '.choice{display:flex;gap:20px;flex-wrap:wrap;margin-bottom:6px}.checks{display:flex;gap:6px 18px;flex-wrap:wrap;'
+        . '.choice{display:flex;gap:20px;flex-wrap:wrap;margin-bottom:6px}.choice.links{display:grid;gap:6px;justify-items:start}.choice.links .checks{padding:2px 0 4px 26px}.checks label:has(input:disabled){color:var(--mut)}.checks{display:flex;gap:6px 18px;flex-wrap:wrap;'
         . 'padding:8px 0}label.opt-line{display:inline-flex;gap:6px;align-items:center;margin:0}label.opt-line input{height:auto}'
         . '.warn{color:var(--err)}small.sub.warn{color:var(--err)}.row.between{justify-content:space-between;align-items:center;margin-bottom:8px}'
         . '.inline-label{display:inline-flex;gap:8px;align-items:center;margin:0 8px 0 0}form.dist{display:inline-flex;align-items:center}'
@@ -1046,6 +1106,6 @@ function page(string $title, string $body): void
         . 'f.addEventListener("submit",function(e){e.preventDefault();save()})});'
         . 'document.addEventListener("submit",function(e){var f=e.target;'
         . 'if(f.dataset.confirm&&!f.dataset.confirmed){e.preventDefault();askFirst(f);return}if(e.defaultPrevented)return;'
-        . 'setTimeout(function(){f.querySelectorAll("button").forEach(function(b){b.disabled=true})},0)});'
+        . 'setTimeout(function(){Array.prototype.forEach.call(f.elements,function(b){if(b.tagName==="BUTTON")b.disabled=true})},0)});'
         . '</script></body></html>';
 }

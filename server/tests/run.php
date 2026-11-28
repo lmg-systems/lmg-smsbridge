@@ -435,6 +435,15 @@ try {
         && (int) $d5['weight'] === 3 && linked_ids('device_id', $p5) === [$dist], 'phone page saves clients, role and weight');
     [$c, $b] = $admin('GET', "$base/admin/clients/dist");
     check(preg_match('/name="links\[\]" value="' . $p5 . '" checked/', $b) === 1, '…and the client page shows the same link ticked');
+    check(!str_contains($b, '<h2>Access</h2>') && str_contains($b, '<button form="client-reset" class="plain">Reset password</button>')
+        && str_contains($b, '<button form="client-toggle" class="danger">Suspend</button>') && str_contains($b, 'id="client-reset" hidden data-confirm=')
+        && substr_count($b, '<form') === substr_count($b, '</form>'), 'client card holds Reset password and Suspend; no Access card');
+    $own = (int) val("SELECT COUNT(*) FROM messages WHERE status = 'failed' AND client_id = ?", [$dist]);
+    check(str_contains($b, 'data-live="stats"') && str_contains($b, "<b>$own</b><span>Failed</span>")
+        && str_contains($b, 'history?status=failed&amp;client=dist'), 'client page counts only its own messages, linked to its history');
+    [$c, $b] = $admin('GET', "$base/admin/live?client=dist");
+    $j = json_decode($b, true);
+    check(is_array($j) && array_keys($j) === ['stats'] && str_contains($j['stats'], "<b>$own</b><span>Failed</span>"), 'its counters are kept live too');
 
     // Edit pages save by themselves: background requests get JSON.
     $ajax = function (array $form) use ($base, $jar): array {
@@ -454,6 +463,20 @@ try {
     [$c, $j] = $ajax(['alias' => 'Kitchen phone'] + $base5);
     check($c === 200 && $j['ok'] === true && $j['address'] === '/admin/phones/kitchen-phone' && $j['heading'] === 'Phone: Kitchen phone',
         'a background save answers with the new address and title');
+    check((int) val('SELECT clients_restricted FROM devices WHERE id = ?', [$p5]) === 0 && linked_ids('device_id', $p5) === [$dist],
+        '"All clients" (boxes off, none sent) keeps the links the other side relies on');
+    [$c, $b] = $admin('GET', "$base/admin/phones/kitchen-phone");
+    check(preg_match('/name="links\[\]" value="' . $dist . '" checked disabled/', $b) === 1, '…and shows them ticked but off');
+    $mine = (int) val("SELECT COUNT(*) FROM messages WHERE status = 'delivered' AND device_id = ?", [$p5]);
+    check(str_contains($b, 'data-live="stats"') && str_contains($b, "<b>$mine</b><span>Delivered</span>")
+        && str_contains($b, 'history?status=delivered&amp;phone=kitchen-phone'), 'phone page counts only its own messages, linked to its history');
+    [$c, $b] = $admin('GET', "$base/admin/live?phone=kitchen-phone");
+    $j = json_decode($b, true);
+    check(is_array($j) && array_keys($j) === ['stats'] && str_contains($j['stats'], "<b>$mine</b><span>Delivered</span>"),
+        'its counters are kept live too');
+    [$c, $b] = $admin('GET', "$base/admin/history?phone=kitchen-phone");
+    $n5 = (int) val('SELECT COUNT(*) FROM messages WHERE device_id = ?', [$p5]);
+    check(str_contains($b, '<option value="kitchen-phone" selected>') && str_contains($b, $n5 . ' message'), 'history filters by phone');
     [$c, $j] = $ajax(['alias' => 'Kitchen phone', 'window_start' => '08:00'] + $base5);
     check($c === 200 && $j['ok'] === false && str_contains($j['message'], 'needs both times'), 'an invalid change is refused with its reason');
     [$c, $j] = $ajax(['csrf' => 'old'] + $base5);
