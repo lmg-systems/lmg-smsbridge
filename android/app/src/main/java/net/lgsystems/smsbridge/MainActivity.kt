@@ -29,6 +29,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import kotlinx.coroutines.delay
+import net.lgsystems.smsbridge.ui.ActivityScreen
 import net.lgsystems.smsbridge.ui.Bad
 import net.lgsystems.smsbridge.ui.Check
 import net.lgsystems.smsbridge.ui.Need
@@ -62,6 +63,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun App() {
         var screen by remember { mutableStateOf("operation") }
+        var activityLive by remember { mutableStateOf(true) }
         // Re-read the preferences and the phone's state every second and whenever the service changes something.
         var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
         var bump by remember { mutableIntStateOf(0) }
@@ -92,7 +94,11 @@ class MainActivity : ComponentActivity() {
             screen == "operation" -> OperationScreen(operationModel(status, now), onSettings = { screen = "settings" },
                 onPauseToggle = { GatewayService.setPaused(this, !prefs.paused); bump++ },
                 onStart = { start(); bump++ },
-                onCheckNow = { GatewayService.wake() })
+                onCheckNow = { GatewayService.wake() },
+                onActivity = { screen = "activity" })
+            screen == "activity" -> ActivityScreen(operationModel(status, now), ActivityLog.recent(this, 2000),
+                live = activityLive, onLive = { activityLive = it },
+                onBack = { screen = "operation" })
             !prefs.paired -> PairingScreen(prefs.server.ifEmpty { "https://" },
                 prefs.deviceName.ifEmpty { Build.MANUFACTURER.replaceFirstChar { it.uppercase() } + " " + Build.MODEL },
                 onBack = { screen = "operation" },

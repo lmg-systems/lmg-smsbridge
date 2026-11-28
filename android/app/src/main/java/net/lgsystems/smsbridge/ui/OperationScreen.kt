@@ -21,6 +21,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Warning
@@ -84,6 +86,7 @@ fun OperationScreen(
     onPauseToggle: () -> Unit,
     onStart: () -> Unit,
     onCheckNow: () -> Unit,
+    onActivity: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 4.dp),
@@ -125,11 +128,7 @@ fun OperationScreen(
             }
             item { ChecksGrid(m.checks) }
             item { TodayCard(m) }
-            item { ActivityHeader(m.activityDays) }
-            if (m.activity.isEmpty()) {
-                item { Panel { Text("Nothing yet.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp) } }
-            }
-            items(m.activity.take(40)) { e -> ActivityRow(e, m.now) }
+            item { ActivityLink(m, onActivity) }
         }
         }
     }
@@ -321,30 +320,128 @@ private fun Count(n: Int, label: String, modifier: Modifier, color: Color? = nul
     }
 }
 
+/** On the main screen: the three latest events, live; tapping the card opens the Activity page. */
 @Composable
-private fun ActivityHeader(days: Int) {
-    Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 8.dp), verticalAlignment = Alignment.Bottom) {
-        Text("Activity", fontSize = 16.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-        Text("last $days day${if (days == 1) "" else "s"} · no message text kept", fontSize = 12.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
+private fun ActivityLink(m: OperationModel, onActivity: () -> Unit) {
+    Card(onClick = onActivity, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), border = cardBorder(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+        Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 14.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Activity", fontSize = 16.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                Text(if (m.activity.isEmpty()) "nothing yet" else "${m.activity.size}${if (m.activity.size >= 100) "+" else ""} events",
+                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Open activity",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            m.activity.take(3).forEach { e -> Box(Modifier.padding(end = 8.dp)) { EventLine(e, m.now) } }
+        }
     }
+}
+
+/** The Activity page: the connection to the server on top, then the gateway's log, Live or Static. */
+@Composable
+fun ActivityScreen(m: OperationModel, entries: List<ActivityLog.Entry>, live: Boolean, onLive: (Boolean) -> Unit, onBack: () -> Unit) {
+    // Static keeps the list as it was when it was frozen; the connection card stays live.
+    var frozen by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<List<ActivityLog.Entry>?>(null) }
+    androidx.compose.runtime.LaunchedEffect(live) { frozen = if (live) null else entries }
+    val shown = if (live) entries else frozen ?: entries
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp, top = 12.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+            }
+            Column(Modifier.weight(1f)) {
+                Text("Activity", fontSize = 22.sp, fontWeight = FontWeight.Medium)
+                Text("last ${m.activityDays} day${if (m.activityDays == 1) "" else "s"} · no message text kept", fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            LiveToggle(live, onLive)
+        }
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            item { ConnectionCard(m) }
+            if (!live && entries.size > shown.size) {
+                item {
+                    val n = entries.size - shown.size
+                    Text("$n new event${if (n == 1) "" else "s"} since it was frozen · switch to Live to see them",
+                        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp))
+                }
+            }
+            if (shown.isEmpty()) {
+                item { Panel { Text("Nothing yet.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp) } }
+            }
+            items(shown) { e -> ActivityRow(e, m.now) }
+        }
+    }
+}
+
+/** "● Live" / "❚❚ Static", the same words as the server's latest messages. */
+@Composable
+private fun LiveToggle(live: Boolean, onLive: (Boolean) -> Unit) {
+    val colors = if (live) ButtonDefaults.outlinedButtonColors(containerColor = MaterialTheme.colorScheme.primaryContainer,
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer)
+        else ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)
+    OutlinedButton(onClick = { onLive(!live) }, colors = colors, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+        modifier = Modifier.height(34.dp).semantics { contentDescription = if (live) "Live: the list updates by itself" else "Static: the list stays as it is" }) {
+        Text(if (live) "● Live" else "❚❚ Static", fontSize = 13.sp)
+    }
+}
+
+/** A small card with the state of the connection to the server, always live. */
+@Composable
+private fun ConnectionCard(m: OperationModel) {
+    val s = m.status
+    val phase = if (!m.running) Phase.STOPPED else s.phase
+    val t = toneOf(phase)
+    val parts = mutableListOf("Server ${m.serverHost}", "last contact " + (if (s.lastContact == 0L) "—" else ago(s.lastContact, m.now)))
+    if (s.latencyMs >= 0 && s.lastContact != 0L && phase != Phase.SERVER_UNREACHABLE) parts.add("${s.latencyMs} ms")
+    Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = t.bg, contentColor = t.fg),
+        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Connection: " + phaseTitle(phase) }) {
+        Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(Modifier.size(32.dp).clip(CircleShape).background(t.iconBg), contentAlignment = Alignment.Center) {
+                when (phase) {
+                    Phase.ONLINE -> Icon(Icons.Default.Check, null, Modifier.size(18.dp))
+                    Phase.SENDING, Phase.STARTING -> Icon(Icons.AutoMirrored.Filled.Send, null, Modifier.size(16.dp))
+                    Phase.PAUSED, Phase.STOPPED -> Icon(painterResource(R.drawable.ic_pause), null, Modifier.size(16.dp))
+                    else -> Icon(Icons.Default.Warning, null, Modifier.size(18.dp))
+                }
+            }
+            Column {
+                Text(phaseTitle(phase), fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                Text(parts.joinToString(" · "), fontSize = 12.sp, lineHeight = 16.sp, color = t.fg.copy(alpha = .85f))
+            }
+        }
+    }
+}
+
+/** One event: time, coloured dot, title and detail. */
+@Composable
+private fun EventLine(e: ActivityLog.Entry, now: Long) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(timeOf(e.at, now), fontSize = 12.sp, fontFamily = FontFamily.Monospace,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(40.dp).padding(top = 2.dp))
+        Box(Modifier.padding(top = 6.dp).size(8.dp).clip(CircleShape).background(kindColor(e.kind)))
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(e.title, fontSize = 14.sp, lineHeight = 20.sp)
+            if (e.sub.isNotEmpty()) Text(e.sub, fontSize = 12.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+private fun timeOf(at: Long, now: Long): String {
+    val sameDay = now - at < 20 * 3600_000 && SimpleDateFormat("yyyyMMdd", Locale.US).let { it.format(Date(at)) == it.format(Date(now)) }
+    return SimpleDateFormat(if (sameDay) "HH:mm" else "dd/MM", Locale.US).format(Date(at))
 }
 
 @Composable
 private fun ActivityRow(e: ActivityLog.Entry, now: Long) {
     Card(shape = RoundedCornerShape(16.dp), border = cardBorder(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            val sameDay = now - e.at < 20 * 3600_000 && SimpleDateFormat("yyyyMMdd", Locale.US).let { it.format(Date(e.at)) == it.format(Date(now)) }
-            Text(SimpleDateFormat(if (sameDay) "HH:mm" else "dd/MM", Locale.US).format(Date(e.at)), fontSize = 12.sp,
-                fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.width(40.dp).padding(top = 2.dp))
-            Box(Modifier.padding(top = 6.dp).size(8.dp).clip(CircleShape).background(kindColor(e.kind)))
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(e.title, fontSize = 14.sp, lineHeight = 20.sp)
-                if (e.sub.isNotEmpty()) Text(e.sub, fontSize = 12.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
+        Box(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) { EventLine(e, now) }
     }
 }
 
