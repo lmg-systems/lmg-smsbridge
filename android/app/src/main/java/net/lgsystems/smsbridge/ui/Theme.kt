@@ -22,8 +22,9 @@ private val Light = lightColorScheme(
 )
 
 private val Dark = darkColorScheme(
-    primary = Color(0xFFB4C5FF), onPrimary = Color(0xFF00287A),
-    primaryContainer = Color(0xFF1B3F99), onPrimaryContainer = Color(0xFFDDE6FF),
+    // The accent is the green of the Online card, so the whole app stays in one colour family.
+    primary = Color(0xFF9BE3B4), onPrimary = Color(0xFF00391C),
+    primaryContainer = Color(0xFF1B5236), onPrimaryContainer = Color(0xFFD9F7E3),
     // Dark: a near-black ground and clearly lighter cards with a thin outline, so the cards stand out.
     background = Color(0xFF0B0C10), onBackground = Color(0xFFE6E7EE),
     surface = Color(0xFF0B0C10), onSurface = Color(0xFFE6E7EE),

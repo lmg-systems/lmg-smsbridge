@@ -333,8 +333,10 @@ private fun InfoRow(label: String, value: String, mono: Boolean = false) {
 
 @Composable
 private fun Badge(ok: Boolean, size: Int) {
-    val bg = if (ok) Color(0xFFDCF2E3) else Color(0xFFFFE7C7)
-    val fg = if (ok) Color(0xFF146C3A) else Color(0xFF7A4300)
+    // The same greens and ambers as the status card (darker fills and bright marks in dark mode).
+    val dark = androidx.compose.foundation.isSystemInDarkTheme()
+    val bg = if (ok) (if (dark) Color(0xFF1B5236) else Color(0xFFDCF2E3)) else (if (dark) Color(0xFF5E3A08) else Color(0xFFFFE7C7))
+    val fg = if (ok) (if (dark) Color(0xFF9BE3B4) else Color(0xFF146C3A)) else (if (dark) Color(0xFFFFBF73) else Color(0xFF7A4300))
     Box(Modifier.size(size.dp).clip(CircleShape).background(bg), contentAlignment = Alignment.Center) {
         if (ok) Icon(Icons.Default.Check, null, Modifier.size((size * 0.65f).dp), tint = fg)
         else Text("!", fontWeight = FontWeight.Bold, fontSize = (size * 0.55f).sp, color = fg)
