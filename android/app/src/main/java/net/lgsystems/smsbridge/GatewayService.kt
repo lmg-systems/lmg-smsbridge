@@ -156,6 +156,10 @@ class GatewayService : Service() {
                 answer.optString("server_version").takeIf { it.isNotEmpty() }?.let { prefs.serverVersion = it }
                 if (lastProblem == Phase.NO_NETWORK) {
                     ActivityLog.add(this, ActivityLog.Kind.OK, "Mobile network back", listOf(network.operator, network.type).filter { it.isNotEmpty() }.joinToString(" · "))
+                } else if (lastProblem == Phase.SUSPENDED) {
+                    ActivityLog.add(this, ActivityLog.Kind.OK, "Resumed on the server", "the administrator turned this phone back on")
+                } else if (lastProblem == Phase.LOCKED) {
+                    ActivityLog.add(this, ActivityLog.Kind.OK, "No longer locked out", "the server accepts this phone again")
                 } else if (failures > 0 || lastProblem != null) {
                     ActivityLog.add(this, ActivityLog.Kind.OK, "Server answers again",
                         if (failures > 0) "after $failures ${if (failures == 1) "try" else "tries"}" else "")

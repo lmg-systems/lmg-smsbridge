@@ -241,7 +241,7 @@ private fun ChecksGrid(checks: List<Check>) {
         checks.chunked(2).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 row.forEach { c ->
-                    Card(Modifier.weight(1f), shape = RoundedCornerShape(18.dp),
+                    Card(Modifier.weight(1f), shape = RoundedCornerShape(18.dp), border = cardBorder(),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -316,7 +316,8 @@ private fun ActivityHeader(days: Int) {
 
 @Composable
 private fun ActivityRow(e: ActivityLog.Entry, now: Long) {
-    Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+    Card(shape = RoundedCornerShape(16.dp), border = cardBorder(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             val sameDay = now - e.at < 20 * 3600_000 && SimpleDateFormat("yyyyMMdd", Locale.US).let { it.format(Date(e.at)) == it.format(Date(now)) }
             Text(SimpleDateFormat(if (sameDay) "HH:mm" else "dd/MM", Locale.US).format(Date(e.at)), fontSize = 12.sp,
@@ -334,7 +335,7 @@ private fun ActivityRow(e: ActivityLog.Entry, now: Long) {
 /** A white rounded card with padding, the building block of both screens. */
 @Composable
 fun Panel(modifier: Modifier = Modifier, padding: Int = 16, content: @Composable () -> Unit) {
-    Card(modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp),
+    Card(modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), border = cardBorder(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
         Column(Modifier.padding(padding.dp)) { content() }
     }

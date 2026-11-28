@@ -6,6 +6,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 import net.lgsystems.smsbridge.ActivityLog
 import net.lgsystems.smsbridge.Phase
 
@@ -23,13 +24,19 @@ private val Light = lightColorScheme(
 private val Dark = darkColorScheme(
     primary = Color(0xFFB4C5FF), onPrimary = Color(0xFF00287A),
     primaryContainer = Color(0xFF1B3F99), onPrimaryContainer = Color(0xFFDDE6FF),
-    background = Color(0xFF121318), onBackground = Color(0xFFE3E2E9),
-    surface = Color(0xFF121318), onSurface = Color(0xFFE3E2E9),
-    surfaceContainerLow = Color(0xFF1C1E25), surfaceContainer = Color(0xFF1C1E25),
-    surfaceVariant = Color(0xFF2C303A), onSurfaceVariant = Color(0xFFC4C6D0),
-    outline = Color(0xFF8E909A), outlineVariant = Color(0xFF2C303A),
+    // Dark: a near-black ground and clearly lighter cards with a thin outline, so the cards stand out.
+    background = Color(0xFF0B0C10), onBackground = Color(0xFFE6E7EE),
+    surface = Color(0xFF0B0C10), onSurface = Color(0xFFE6E7EE),
+    surfaceContainerLow = Color(0xFF22262F), surfaceContainer = Color(0xFF22262F),
+    surfaceVariant = Color(0xFF353A47), onSurfaceVariant = Color(0xFFC9CCD6),
+    outline = Color(0xFF8E909A), outlineVariant = Color(0xFF3A3F4C),
     error = Color(0xFFFFB4AB), onError = Color(0xFF690005),
 )
+
+/** In dark mode cards get a thin outline as well as a lighter fill; in light mode the white fill is enough. */
+@Composable
+fun cardBorder(): androidx.compose.foundation.BorderStroke? =
+    if (isSystemInDarkTheme()) androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null
 
 @Composable
 fun SmsBridgeTheme(content: @Composable () -> Unit) {
@@ -42,15 +49,15 @@ data class Tone(val bg: Color, val fg: Color, val iconBg: Color, val button: Col
 @Composable
 fun toneOf(phase: Phase): Tone {
     val dark = isSystemInDarkTheme()
-    val green = if (dark) Tone(Color(0xFF103D24), Color(0xFFB8F0CB), Color(0xFF1C5A36), Color(0xFF8FD9AA), Color(0xFF00391C))
+    val green = if (dark) Tone(Color(0xFF1B5236), Color(0xFFD9F7E3), Color(0xFF2A7A50), Color(0xFF9BE3B4), Color(0xFF00391C))
         else Tone(Color(0xFFDCF2E3), Color(0xFF0F3D22), Color(0xFFB5E3C3), Color(0xFF146C3A), Color.White)
-    val blue = if (dark) Tone(Color(0xFF1B2D5E), Color(0xFFDDE6FF), Color(0xFF2A4386), Color(0xFFB4C5FF), Color(0xFF00287A))
+    val blue = if (dark) Tone(Color(0xFF223C80), Color(0xFFE3EAFF), Color(0xFF3557B0), Color(0xFFB4C5FF), Color(0xFF00287A))
         else Tone(Color(0xFFDDE6FF), Color(0xFF102A6B), Color(0xFFBCCBFB), Color(0xFF2554C7), Color.White)
-    val amber = if (dark) Tone(Color(0xFF4A2D05), Color(0xFFFFDDB3), Color(0xFF6B420A), Color(0xFFFFB866), Color(0xFF462A00))
+    val amber = if (dark) Tone(Color(0xFF5E3A08), Color(0xFFFFE3C2), Color(0xFF8A5A12), Color(0xFFFFBF73), Color(0xFF462A00))
         else Tone(Color(0xFFFFE7C7), Color(0xFF4A2800), Color(0xFFFFD08F), Color(0xFF7A4300), Color.White)
-    val red = if (dark) Tone(Color(0xFF5C1A16), Color(0xFFFFDAD5), Color(0xFF7D2722), Color(0xFFFFB4AB), Color(0xFF690005))
+    val red = if (dark) Tone(Color(0xFF702420), Color(0xFFFFE1DC), Color(0xFF9A3630), Color(0xFFFFB4AB), Color(0xFF690005))
         else Tone(Color(0xFFFDE2DF), Color(0xFF5C0F0A), Color(0xFFF8BDB6), Color(0xFFB3261E), Color.White)
-    val grey = if (dark) Tone(Color(0xFF2C303A), Color(0xFFE3E2E9), Color(0xFF3B404C), Color(0xFF8FD9AA), Color(0xFF00391C))
+    val grey = if (dark) Tone(Color(0xFF353A47), Color(0xFFE6E7EE), Color(0xFF4A5060), Color(0xFF9BE3B4), Color(0xFF00391C))
         else Tone(Color(0xFFE6E8EE), Color(0xFF2A2F3A), Color(0xFFCFD3DC), Color(0xFF146C3A), Color.White)
     return when (phase) {
         Phase.ONLINE -> green
