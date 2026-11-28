@@ -128,6 +128,9 @@ function admin(string $base, string $sub = ''): void
         page('LG-smsBridge', dashboard($self, $flash));
     } elseif ($parts[0] === 'password' && count($parts) === 1) {
         page('Admin password · LG-smsBridge', password_page($self, $flash));
+    } elseif ($parts[0] === 'live' && count($parts) === 1) {
+        session_write_close();
+        json_response(200, live_parts($self));
     } elseif ($parts[0] === 'history' && count($parts) === 1) {
         page('History · LG-smsBridge', history($self, $flash));
     } elseif ($parts[0] === 'clients' && count($parts) === 2 && ($c = row('SELECT * FROM clients WHERE username = ?', [$key]))) {
@@ -506,70 +509,43 @@ function dashboard(string $self, ?array $flash): string
         . '" target="_blank" rel="noopener">Integration guide</a><a href="' . h("$self/password") . '">Admin password</a>'
         . form($self, 'logout', 'Sign out', [], 'link') . '</span></header>'
         . flash_html($flash);
+    $live = live_parts($self);
 
-    $counts = [];
-    foreach (q('SELECT status, COUNT(*) AS n FROM messages GROUP BY status')->fetchAll() as $r) {
-        $counts[$r['status']] = (int) $r['n'];
-    }
-    $html .= '<section class="stats">';
-    foreach (['queued' => 'Queued', 'leased' => 'On phone', 'sent' => 'Sent', 'delivered' => 'Delivered',
-                 'failed' => 'Failed', 'expired' => 'Expired'] as $k => $label) {
-        $html .= '<div><b>' . ($counts[$k] ?? 0) . '</b><span>' . $label . '</span></div>';
-    }
-    $html .= '</section>';
+    $html .= '<section class="stats" data-live="stats">' . $live['stats'] . '</section>';
 
     // Test
-    $html .= '<section class="card"><h2>Send a test</h2><form method="post" class="row">' . csrf_field()
-        . '<input type="hidden" name="action" value="test"><input class="phone" name="to" type="tel" placeholder="+1…" required>'
+    $dcc = preg_replace('/\D/', '', (string) config()['default_country_code']);
+    $html .= '<section class="card"><h2>Send a test</h2><form method="post" class="row" id="testform">' . csrf_field()
+        . '<input type="hidden" name="action" value="test"><span class="phonebox"><span class="flag" id="toflag" aria-hidden="true">🌐</span>'
+        . '<input class="phone" id="testto" name="to" type="tel" autocomplete="off" placeholder="+' . h($dcc ?: '351') . '…" required '
+        . 'aria-describedby="tocountry"></span>'
         . '<input class="grow" id="testtext" name="text" placeholder="Text" value="LG-smsBridge test" required '
         . 'maxlength="' . (int) config()['max_text_length'] . '"><button class="go">Queue</button></form>'
+        . '<div class="testinfo"><span id="tocountry" class="tocountry" aria-live="polite"></span>'
         . '<div class="smsinfo" tabindex="0" aria-describedby="smstip"><span id="smscount"></span>'
-        . '<div class="tip" id="smstip" role="tooltip"></div></div></section>' . sms_counter_js();
+        . '<div class="tip" id="smstip" role="tooltip"></div></div></div></section>' . sms_counter_js() . phone_field_js();
 
     // Clients
-    $html .= '<section class="card"><h2>Clients</h2><div class="tw"><table><tr><th class="edit"></th><th>Name</th><th>Username</th>'
-        . '<th>Limits</th><th class="opt">Phones</th><th>Queued</th></tr>';
-    $stranded = stranded_clients();
-    foreach (q('SELECT * FROM clients ORDER BY LOWER(name), id')->fetchAll() as $c) {
-        $phones = $c['phones_restricted'] ? count(linked_ids('client_id', (int) $c['id'])) . ' only' : 'any';
-        $queued = val("SELECT COUNT(*) FROM messages WHERE client_id = ? AND status = 'queued'", [$c['id']]);
-        $html .= '<tr><td class="edit"><a class="btn" href="' . h(client_url($self, $c)) . '">Edit</a></td><td>'
-            . h($c['name']) . (!$c['active'] ? '<small class="sub">suspended</small>' : '')
-            . (isset($stranded[(int) $c['id']]) && $c['active'] ? '<small class="sub warn">no phone can send</small>' : '')
-            . '</td><td><code>' . h($c['username']) . '</code></td><td class="lim">' . limits_summary($c, true)
-            . '</td><td class="opt lim">' . $phones . '</td><td>' . (int) $queued . '</td></tr>';
-    }
-    $html .= '</table></div><form method="post" class="row">' . csrf_field() . '<input type="hidden" name="action" value="client_add">'
+    $html .= '<section class="card"><details class="fold" data-fold="clients" open><summary><h2>Clients '
+        . '<small data-live="clients_sum">' . $live['clients_sum'] . '</small></h2></summary>'
+        . '<div class="tw" data-live="clients">' . $live['clients'] . '</div><form method="post" class="row">' . csrf_field()
+        . '<input type="hidden" name="action" value="client_add">'
         . '<input name="name" placeholder="Name (e.g. My app)"><input name="username" placeholder="username" required>'
-        . '<button>Create client</button></form></section>';
+        . '<button>Create client</button></form></details></section>';
 
     // Phones
-    $html .= '<section class="card"><h2>Phones</h2><div class="tw"><table><tr><th class="edit"></th><th>Name</th><th>Last contact</th>'
-        . '<th class="opt">Status</th><th class="opt">App</th><th>Limits</th><th class="opt">Serves</th><th>24 h</th></tr>';
-    $poll = config()['poll_seconds'];
-    foreach (q("SELECT * FROM devices ORDER BY LOWER(CASE WHEN alias <> '' THEN alias ELSE name END), id")->fetchAll() as $d) {
-        $seen = $d['last_seen_at'];
-        $online = $seen !== null && time() - (int) $seen < max(60, $poll * 6);
-        $html .= '<tr><td class="edit"><a class="btn" href="' . h(device_url($self, $d)) . '">Edit</a></td><td>'
-            . h(device_label($d)) . ($d['alias'] !== '' ? '<small class="sub">' . h($d['name']) . '</small>' : '')
-            . (!$d['active'] ? '<small class="sub">suspended</small>' : '')
-            . '</td><td class="nowrap"><span class="dot ' . ($online ? 'on' : 'off') . '"></span>' . when($seen)
-            . '</td><td class="opt">' . h($d['info']) . '</td><td class="opt">' . h($d['app_version']) . '</td><td class="lim">'
-            . limits_summary($d, false) . '</td><td class="opt lim">'
-            . ($d['clients_restricted'] ? count(linked_ids('device_id', (int) $d['id'])) . ' clients only' : 'all clients')
-            . ((int) $d['priority'] === 2 ? ' · backup after ' . duration((int) $d['backup_delay']) : '')
-            . ((int) $d['weight'] !== 1 ? ' · weight ' . (int) $d['weight'] : '')
-            . '</td><td>' . usage('device_id', (int) $d['id'])['limit_day'] . '</td></tr>';
-    }
     $mode = distribution_mode();
-    $html .= '</table></div><div class="row between">' . form($self, 'pair', 'Pair a phone')
+    $html .= '<section class="card"><details class="fold" data-fold="phones" open><summary><h2>Phones '
+        . '<small data-live="phones_sum">' . $live['phones_sum'] . '</small></h2></summary>'
+        . '<div class="tw" data-live="phones">' . $live['phones'] . '</div><div class="row between">' . form($self, 'pair', 'Pair a phone')
         . '<form method="post" action="' . h($self) . '" class="inline dist">' . csrf_field()
         . '<input type="hidden" name="action" value="distribution"><label class="inline-label">Distribution '
         . '<select name="mode"><option value="first"' . ($mode === 'first' ? ' selected' : '') . '>First come</option>'
         . '<option value="balanced"' . ($mode === 'balanced' ? ' selected' : '') . '>Balanced</option></select></label>'
         . '<button class="plain">Save</button></form></div>'
         . '<p class="muted">First come: the phone that asks first sends. Balanced: the next message goes to the online phone '
-        . 'that has sent the fewest SMS in 24 hours for its weight. Backup phones and each phone\'s clients and limits apply in both.</p></section>';
+        . 'that has sent the fewest SMS in 24 hours for its weight. Backup phones and each phone\'s clients and limits apply in both.</p>'
+        . '</details></section>';
 
     // Lockouts (only while there are any)
     if ($locks = active_lockouts()) {
@@ -585,11 +561,167 @@ function dashboard(string $self, ?array $flash): string
         $html .= '</table></div></section>';
     }
 
-    // Messages
+    return $html . '<section class="card"><div class="head"><h2>Latest messages <small class="livestate" id="livestate"></small></h2>'
+        . '<a href="' . h("$self/history") . '">View history →</a></div><div data-live="messages">' . $live['messages'] . '</div></section>'
+        . live_js("$self/live") . fold_js();
+}
+
+/**
+ * The parts of the dashboard that change by themselves (counters, clients, phones, latest messages),
+ * as HTML. The dashboard shows them, and /admin/live sends them again every few seconds.
+ */
+function live_parts(string $self): array
+{
+    $counts = [];
+    foreach (q('SELECT status, COUNT(*) AS n FROM messages GROUP BY status')->fetchAll() as $r) {
+        $counts[$r['status']] = (int) $r['n'];
+    }
+    $stats = '';
+    foreach (['queued' => 'Queued', 'leased' => 'On phone', 'sent' => 'Sent', 'delivered' => 'Delivered',
+                 'failed' => 'Failed', 'expired' => 'Expired'] as $k => $label) {
+        $stats .= '<div><b>' . ($counts[$k] ?? 0) . '</b><span>' . $label . '</span></div>';
+    }
+
+    $clients = '<table><tr><th class="edit"></th><th>Name</th><th>Username</th>'
+        . '<th>Limits</th><th class="opt">Phones</th><th>Queued</th></tr>';
+    $stranded = stranded_clients();
+    $nClients = 0;
+    foreach (q('SELECT * FROM clients ORDER BY LOWER(name), id')->fetchAll() as $c) {
+        $nClients++;
+        $phones = $c['phones_restricted'] ? count(linked_ids('client_id', (int) $c['id'])) . ' only' : 'any';
+        $queued = val("SELECT COUNT(*) FROM messages WHERE client_id = ? AND status = 'queued'", [$c['id']]);
+        $clients .= '<tr><td class="edit"><a class="btn" href="' . h(client_url($self, $c)) . '">Edit</a></td><td>'
+            . h($c['name']) . (!$c['active'] ? '<small class="sub">suspended</small>' : '')
+            . (isset($stranded[(int) $c['id']]) && $c['active'] ? '<small class="sub warn">no phone can send</small>' : '')
+            . '</td><td><code>' . h($c['username']) . '</code></td><td class="lim">' . limits_summary($c, true)
+            . '</td><td class="opt lim">' . $phones . '</td><td>' . (int) $queued . '</td></tr>';
+    }
+    $clients .= '</table>';
+
+    $phones = '<table><tr><th class="edit"></th><th>Name</th><th>Last contact</th>'
+        . '<th class="opt">Status</th><th class="opt">App</th><th>Limits</th><th class="opt">Serves</th><th>24 h</th></tr>';
+    $poll = config()['poll_seconds'];
+    $nPhones = $nOnline = 0;
+    foreach (q("SELECT * FROM devices ORDER BY LOWER(CASE WHEN alias <> '' THEN alias ELSE name END), id")->fetchAll() as $d) {
+        $seen = $d['last_seen_at'];
+        $online = $seen !== null && time() - (int) $seen < max(60, $poll * 6);
+        $nPhones++;
+        $nOnline += $online && $d['active'] ? 1 : 0;
+        $phones .= '<tr><td class="edit"><a class="btn" href="' . h(device_url($self, $d)) . '">Edit</a></td><td>'
+            . h(device_label($d)) . ($d['alias'] !== '' ? '<small class="sub">' . h($d['name']) . '</small>' : '')
+            . (!$d['active'] ? '<small class="sub">suspended</small>' : '')
+            . '</td><td class="nowrap"><span class="dot ' . ($online ? 'on' : 'off') . '"></span>' . when($seen)
+            . '</td><td class="opt">' . h($d['info']) . '</td><td class="opt">' . h($d['app_version']) . '</td><td class="lim">'
+            . limits_summary($d, false) . '</td><td class="opt lim">'
+            . ($d['clients_restricted'] ? count(linked_ids('device_id', (int) $d['id'])) . ' clients only' : 'all clients')
+            . ((int) $d['priority'] === 2 ? ' · backup after ' . duration((int) $d['backup_delay']) : '')
+            . ((int) $d['weight'] !== 1 ? ' · weight ' . (int) $d['weight'] : '')
+            . '</td><td>' . usage('device_id', (int) $d['id'])['limit_day'] . '</td></tr>';
+    }
+    $phones .= '</table>';
+
     $rows = q('SELECT m.*, c.username, d.name AS device, d.alias AS device_alias FROM messages m
                LEFT JOIN clients c ON c.id = m.client_id LEFT JOIN devices d ON d.id = m.device_id
                ORDER BY m.id DESC LIMIT 20')->fetchAll();
-    return $html . '<section class="card"><div class="head"><h2>Latest messages</h2><a href="' . h("$self/history") . '">View history →</a></div>' . messages_table($self, $rows, false) . '</section>';
+
+    return [
+        'stats' => $stats,
+        'clients_sum' => $nClients . ($nClients === 1 ? ' client' : ' clients'),
+        'clients' => $clients,
+        'phones_sum' => $nPhones . ($nPhones === 1 ? ' phone' : ' phones') . ($nPhones ? ' · ' . $nOnline . ' online' : ''),
+        'phones' => $phones,
+        'messages' => messages_table($self, $rows, false),
+    ];
+}
+
+/**
+ * Keeps the dashboard current: every 3 seconds, while the tab is visible, it asks /admin/live
+ * for the changing parts and replaces those that changed. A part the user is working in
+ * (focus inside it) waits for the next round. Polling, not a held connection, because on shared
+ * hosting each open connection would hold a PHP process.
+ */
+function live_js(string $url): string
+{
+    return '<script>(function(){var url=' . json_encode($url) . ',state=document.getElementById("livestate"),'
+        . 'timer=null,busy=false,last=Date.now(),fails=0;'
+        . 'function tick(){clearTimeout(timer);if(document.hidden||busy)return;busy=true;'
+        . 'fetch(url,{credentials:"same-origin",headers:{"X-Requested-With":"fetch"},cache:"no-store"})'
+        . '.then(function(r){if(!r.ok||(r.headers.get("Content-Type")||"").indexOf("json")<0)throw r.status===200?"signed out":r.status;return r.json()})'
+        . '.then(function(j){Object.keys(j).forEach(function(k){document.querySelectorAll("[data-live=\""+k+"\"]").forEach(function(el){'
+        . 'if(el.innerHTML!==j[k]&&!el.contains(document.activeElement))el.innerHTML=j[k]})});'
+        . 'fails=0;last=Date.now();state.textContent="● live";state.className="livestate on";timer=setTimeout(tick,3000)})'
+        . '.catch(function(e){fails++;if(e==="signed out"){state.textContent="signed out — reload the page";state.className="livestate off";return}'
+        . 'state.textContent="offline — retrying";state.className="livestate off";timer=setTimeout(tick,Math.min(60000,3000*Math.pow(2,fails)))})'
+        . '.finally(function(){busy=false})}'
+        . 'document.addEventListener("visibilitychange",function(){if(!document.hidden)tick()});'
+        . 'timer=setTimeout(tick,3000);state.textContent="● live";state.className="livestate on"})();</script>';
+}
+
+/** Clients and Phones fold open or shut; the choice is kept in this browser. */
+function fold_js(): string
+{
+    return '<script>(function(){var key="smsbridge.folded",shut={};try{shut=JSON.parse(localStorage.getItem(key)||"{}")}catch(e){}'
+        . 'document.querySelectorAll("details[data-fold]").forEach(function(d){if(shut[d.dataset.fold])d.open=false;'
+        . 'd.addEventListener("toggle",function(){if(d.open)delete shut[d.dataset.fold];else shut[d.dataset.fold]=1;'
+        . 'try{localStorage.setItem(key,JSON.stringify(shut))}catch(e){}})})})();</script>';
+}
+
+/**
+ * The test number: shows the destination country with its flag as it is typed, warns when the
+ * length does not fit (the same table the server checks, NATIONAL_LENGTHS), and remembers the
+ * last number and text sent from this browser.
+ */
+function phone_field_js(): string
+{
+    // Country calling codes (ITU E.164) → ISO 3166 region; longer prefixes are tried first.
+    $codes = '1:US,7:RU,76:KZ,77:KZ,20:EG,27:ZA,30:GR,31:NL,32:BE,33:FR,34:ES,36:HU,39:IT,40:RO,41:CH,43:AT,44:GB,45:DK,'
+        . '46:SE,47:NO,48:PL,49:DE,51:PE,52:MX,53:CU,54:AR,55:BR,56:CL,57:CO,58:VE,60:MY,61:AU,62:ID,63:PH,64:NZ,65:SG,66:TH,'
+        . '81:JP,82:KR,84:VN,86:CN,90:TR,91:IN,92:PK,93:AF,94:LK,95:MM,98:IR,211:SS,212:MA,213:DZ,216:TN,218:LY,220:GM,'
+        . '221:SN,222:MR,223:ML,224:GN,225:CI,226:BF,227:NE,228:TG,229:BJ,230:MU,231:LR,232:SL,233:GH,234:NG,235:TD,236:CF,'
+        . '237:CM,238:CV,239:ST,240:GQ,241:GA,242:CG,243:CD,244:AO,245:GW,246:IO,248:SC,249:SD,250:RW,251:ET,252:SO,253:DJ,'
+        . '254:KE,255:TZ,256:UG,257:BI,258:MZ,260:ZM,261:MG,262:RE,263:ZW,264:NA,265:MW,266:LS,267:BW,268:SZ,269:KM,290:SH,'
+        . '291:ER,297:AW,298:FO,299:GL,350:GI,351:PT,352:LU,353:IE,354:IS,355:AL,356:MT,357:CY,358:FI,359:BG,370:LT,371:LV,'
+        . '372:EE,373:MD,374:AM,375:BY,376:AD,377:MC,378:SM,379:VA,380:UA,381:RS,382:ME,383:XK,385:HR,386:SI,387:BA,389:MK,'
+        . '420:CZ,421:SK,423:LI,500:FK,501:BZ,502:GT,503:SV,504:HN,505:NI,506:CR,507:PA,508:PM,509:HT,590:GP,591:BO,592:GY,'
+        . '593:EC,594:GF,595:PY,596:MQ,597:SR,598:UY,599:CW,670:TL,672:NF,673:BN,674:NR,675:PG,676:TO,677:SB,678:VU,679:FJ,'
+        . '680:PW,681:WF,682:CK,683:NU,685:WS,686:KI,687:NC,688:TV,689:PF,690:TK,691:FM,692:MH,850:KP,852:HK,853:MO,855:KH,'
+        . '856:LA,880:BD,886:TW,960:MV,961:LB,962:JO,963:SY,964:IQ,965:KW,966:SA,967:YE,968:OM,970:PS,971:AE,972:IL,973:BH,'
+        . '974:QA,975:BT,976:MN,977:NP,992:TJ,993:TM,994:AZ,995:GE,996:KG,998:UZ';
+    $lengths = [];
+    foreach (NATIONAL_LENGTHS as $cc => [$min, $max, $country]) {
+        $lengths[$cc] = [$min, $max, $country];
+    }
+    $flags = JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP;
+    return '<script>(function(){var CODES={},LEN=' . json_encode($lengths, $flags) . ',DCC='
+        . json_encode(preg_replace('/\D/', '', (string) config()['default_country_code'])) . ';'
+        . json_encode($codes) . '.split(",").forEach(function(p){p=p.split(":");CODES[p[0]]=p[1]});'
+        . 'var input=document.getElementById("testto"),text=document.getElementById("testtext"),flag=document.getElementById("toflag"),'
+        . 'info=document.getElementById("tocountry"),form=document.getElementById("testform"),key="smsbridge.test",'
+        . 'names=window.Intl&&Intl.DisplayNames?new Intl.DisplayNames(["en"],{type:"region"}):null;'
+        // Flag emoji from the two letters of the region (regional indicator symbols).
+        . 'function emoji(iso){return iso==="XK"?"🇽🇰":String.fromCodePoint.apply(null,iso.split("").map(function(c){return 127397+c.charCodeAt(0)}))}'
+        . 'function country(iso){try{return names?names.of(iso):iso}catch(e){return iso}}'
+        // The same normalization as the server (check_number).
+        . 'function normal(v){var n=v.replace(/[\\s().\\/-]/g,"");if(n.indexOf("00")===0)return"+"+n.slice(2);if(n[0]==="+")return n;'
+        . 'n=n.replace(/^0+/,"");return"+"+(DCC&&n.indexOf(DCC)!==0?DCC:"")+n}'
+        . 'function show(f,msg,err){flag.textContent=f;info.textContent=msg;info.className="tocountry"+(err?" warn":"")}'
+        . 'function update(){var v=input.value.trim(),raw=v.replace(/[\\s().\\/-]/g,""),n=normal(v),d=n.slice(1),cc=null;'
+        . 'input.setCustomValidity("");if(!v||!/^\\d+$/.test(d)){show("🌐","");return}'
+        . 'for(var l=3;l>=1;l--){if(CODES[d.slice(0,l)]){cc=d.slice(0,l);break}}'
+        . 'if(!cc){if(d.length>=3){show("🌐","Unknown country code +"+d.slice(0,3)+"…",true);input.setCustomValidity("Unknown country code.")}else show("🌐","");return}'
+        . 'var iso=CODES[cc],dial=cc.length===2&&cc[0]==="7"?"7":cc,name=dial==="1"?"USA/Canada":country(iso),'
+        . 'lc=LEN[dial],digits=d.length-dial.length,msg=name+" · +"+dial,err="",short="";'
+        . 'if(lc){var want=lc[0]===lc[1]?String(lc[0]):lc[0]+"–"+lc[1];'
+        . 'if(digits>lc[1])err="too many digits: "+want+" after +"+dial+", this one has "+digits;'
+        . 'else if(digits<lc[0]){msg+=" · "+digits+" of "+want+" digits";short=name+" numbers have "+want+" digits after +"+dial+"."}'
+        . 'else msg+=" · ✓"}else if(d.length>15)err="too long";'
+        . 'var intl=raw[0]==="+"||raw.indexOf("00")===0;if(!intl&&n!=="+"+raw)msg+=" · +"+DCC+" added";if(err)msg+=" · "+err;'
+        . 'if(!intl&&!DCC&&(err||short))msg+=" — missing the country code? Start with + (e.g. +351…)";'
+        . 'show(emoji(iso),msg,!!err);input.setCustomValidity(err?name+": "+err+".":short)}'
+        . 'try{var saved=JSON.parse(localStorage.getItem(key)||"null");if(saved){if(saved.to)input.value=saved.to;if(saved.text){text.value=saved.text;'
+        . 'text.dispatchEvent(new Event("input"))}}}catch(e){}'
+        . 'form.addEventListener("submit",function(){try{localStorage.setItem(key,JSON.stringify({to:input.value,text:text.value}))}catch(e){}});'
+        . 'input.addEventListener("input",update);update()})();</script>';
 }
 
 /** Live SMS counter for the test text: same splitting as sms_split() on the server. */
@@ -714,11 +846,19 @@ function messages_table(string $self, array $rows, bool $full): string
                 . ($m['delivered_at'] !== null ? '<small class="sub">delivered ' . date('g:i A', (int) $m['delivered_at']) . '</small>' : '')
                 . '</td>' : '')
             . ($showText ? '<td>' . h($m['text'] ?? '') . '</td>' : '')
-            . '<td class="errtxt">' . str_replace('_', '_<wbr>', h($m['error'])) . '</td><td>'
+            . '<td class="errtxt">' . error_cell((string) $m['error']) . '</td><td>'
             . (in_array($m['status'], ['queued', 'leased'], true) ? form($self, 'cancel', 'Cancel', ['id' => $m['id']], 'link') : '')
             . '</td></tr>';
     }
     return $html . '</table></div>';
+}
+
+/** A phone's error: the plain-language hint, with Android's code underneath. */
+function error_cell(string $error): string
+{
+    $code = str_replace('_', '_<wbr>', h($error));
+    $hint = error_hint($error);
+    return $hint === null ? $code : '<span class="hint">' . h($hint) . '</span><small class="sub">' . $code . '</small>';
 }
 
 /** Full message history with filters and pages. */
@@ -816,7 +956,7 @@ function page(string $title, string $body): void
         . '.card{background:#fff;border:1px solid var(--bd);border-radius:10px;padding:16px;margin:16px 0}.narrow{max-width:360px;margin:15vh auto}'
         . 'table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--bd);vertical-align:middle}'
         . 'th{white-space:nowrap;color:var(--mut);font-weight:500}.tw{overflow-x:auto;margin-bottom:12px}td.nowrap{white-space:nowrap}'
-        . 'td.errtxt{font-size:12px;color:var(--mut);min-width:14ch;overflow-wrap:anywhere}td.lim{font-size:13px;color:var(--mut)}'
+        . 'td.errtxt{font-size:12px;color:var(--mut);min-width:14ch;overflow-wrap:anywhere}td.errtxt .hint{color:var(--fg);font-size:13px}td.lim{font-size:13px;color:var(--mut)}'
         . 'td.empty{color:var(--mut);text-align:center;padding:16px}small.sub{display:block;font-size:12px;color:var(--mut)}'
         . 'input,select{box-sizing:border-box;height:36px;font:inherit;padding:7px 10px;border:1px solid var(--bd);border-radius:6px;min-width:0;background:#fff;color:var(--fg)}'
         . 'input:disabled{background:var(--bg);color:var(--mut)}label{display:grid;gap:4px;margin-bottom:12px;font-size:14px;align-content:start}'
@@ -825,7 +965,7 @@ function page(string $title, string $body): void
         . 'button.danger{background:var(--err)}button.go{background:var(--ok)}button.link{background:none;color:var(--ac);padding:0;border:0;height:auto}form.inline{display:inline}'
         . 'a.btn{background:#fff;color:var(--ac);border-color:var(--ac)}a.btn:hover{background:#e8eefc}'
         . '.actions{white-space:normal}.actions>*{display:inline-block;margin:2px 6px 2px 0}'
-        . '.row{display:flex;gap:8px;flex-wrap:wrap}.row input{flex:1 1 10em}.row input.phone{flex:0 1 11em}.row input.grow{flex:1 1 14em}'
+        . '.row{display:flex;gap:8px;flex-wrap:wrap}.row input{flex:1 1 10em}.row input.phone{flex:1 1 auto;width:100%;padding-left:38px}.phonebox{position:relative;display:flex;flex:0 1 13em}.phonebox .flag{position:absolute;left:10px;top:50%;transform:translateY(-50%);font-size:18px;line-height:1;pointer-events:none}.testinfo{display:flex;gap:16px;align-items:baseline;flex-wrap:wrap}.tocountry{font-size:13px;color:var(--mut);margin-top:8px}.tocountry.warn{color:var(--err)}details.fold>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:8px;user-select:none}details.fold>summary::-webkit-details-marker{display:none}details.fold>summary::before{content:"";width:7px;height:7px;border-right:2px solid var(--mut);border-bottom:2px solid var(--mut);transform:rotate(45deg);margin:0 4px 4px 2px;transition:transform .15s}details.fold:not([open])>summary::before{transform:rotate(-45deg);margin-bottom:0}details.fold:not([open])>summary h2{margin-bottom:0}details.fold>summary:focus-visible{outline:2px solid var(--ac);outline-offset:4px;border-radius:4px}.livestate{font-size:12px}.livestate.on{color:var(--ok)}.livestate.off{color:var(--err)}.row input.grow{flex:1 1 14em}'
         . '.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:4px 14px}'
         . '.ok,.err{padding:10px 14px;border-radius:8px}.ok{background:#e7f6ec;color:var(--ok)}.err{background:#fdecea;color:var(--err)}'
         . 'code.big{font-size:22px;letter-spacing:2px}'

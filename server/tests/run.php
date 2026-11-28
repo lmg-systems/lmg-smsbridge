@@ -74,7 +74,16 @@ try {
     [$c, $b] = http('GET', "$base/cgi-bin/sendsms?username=myapp&password=wrong&to=%2B351912345678&text=x");
     check($c === 403 && trim($b) === 'Authorization failed for sendsms', 'wrong password → 403');
     [$c, $b] = http('GET', "$base/cgi-bin/sendsms?username=myapp&password=secret-1&to=12&text=x");
-    check($c === 400 && trim($b) === 'Invalid receiver number', 'invalid number → 400');
+    check($c === 400 && str_starts_with(trim($b), 'Invalid receiver number'), 'invalid number → 400');
+    [$c, $b] = http('GET', "$base/cgi-bin/sendsms?username=myapp&password=secret-1&to=912345678&text=x");
+    check($c === 400 && str_contains($b, 'India (+91) have 10 digits') && str_contains($b, 'this one has 7'),
+        'national number without country code → 400 with the reason');
+    check(check_number('+351 912 345 678')[0] === '+351912345678' && check_number('+35191234567')[0] === null
+        && check_number('00447911123456')[0] === '+447911123456' && check_number('+3725123456')[0] === '+3725123456',
+        'lengths are checked per country code');
+    check(error_hint('RESULT_RIL_MODEM_ERR (111)') !== null && str_contains(error_hint('RESULT_RIL_MODEM_ERR (111)'), 'number')
+        && error_hint('RESULT_ERROR_NO_SERVICE (4)') !== null && error_hint('') === null && error_hint('weird') === null,
+        'phone errors get a plain-language hint');
     $dlr = rawurlencode("http://127.0.0.1:$sinkPort/dlr?type=%d&to=%p&id=%I");
     [$c, $b, , $h] = http('GET', "$base/cgi-bin/sendsms?username=myapp&password=secret-1&to=00351912345678"
         . "&text=" . rawurlencode('Código: 123456') . "&from=MyApp&dlr-mask=27&dlr-url=$dlr");
@@ -276,6 +285,14 @@ try {
     check($c === 200, 'wrong admin password stays on sign-in');
     [$c, $b] = $admin('GET', "$base/admin");
     check(str_contains($b, 'View history'), 'dashboard links to the history');
+    check(str_contains($b, 'data-live="messages"') && str_contains($b, 'data-fold="clients"') && str_contains($b, 'id="testto"'),
+        'dashboard has live parts, folding cards and the country-aware number field');
+    [$c, $b] = $admin('GET', "$base/admin/live");
+    $j = json_decode($b, true);
+    check($c === 200 && is_array($j) && isset($j['stats'], $j['clients'], $j['phones'], $j['messages'])
+        && str_contains($j['messages'], '<table>') && str_contains($j['phones_sum'], 'phone'), '/admin/live sends the changing parts as JSON');
+    [$c, $b] = http('GET', "$base/admin/live");
+    check(!str_contains($b, '"messages"') && str_contains($b, 'type="password"'), '/admin/live needs a signed-in admin');
     [$c, $b] = $admin('GET', "$base/admin/history");
     check($c === 200 && str_contains($b, '<h2>History</h2>') && str_contains($b, val('SELECT COUNT(*) FROM messages') . ' messages'), 'history lists all messages');
     [$c, $b] = $admin('GET', "$base/admin/history?status=failed");

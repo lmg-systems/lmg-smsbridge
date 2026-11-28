@@ -21,7 +21,7 @@ that support "Kannel" or a "generic HTTP gateway" work unchanged.
 | Parameter | |
 |---|---|
 | `username`, `password` | client credentials (`user`, `pass` also accepted) |
-| `to` | receiver(s), international format (`+351912345678` or `00351…`); several separated by spaces |
+| `to` | receiver(s), international format (`+351912345678` or `00351…`); several separated by spaces. Without `+` or `00` the server's `default_country_code` is added (if set). A length that does not fit the country code is refused (e.g. `+912345678`: +91 needs 10 digits) |
 | `text` | message text, UTF-8 |
 | `from` | sender — stored for reference only: the phone always sends from its own number |
 | `dlr-url` | optional delivery report URL (see below) |
@@ -32,7 +32,7 @@ Responses (plain text, as Kannel):
 | HTTP | Body |
 |---|---|
 | 202 | `0: Accepted for delivery` (the header `X-Message-Id` carries the message id; several ids are comma separated) |
-| 400 | `Missing receiver number` / `Missing text` / `Invalid receiver number` / `Text too long` |
+| 400 | `Missing receiver number` / `Missing text` / `Invalid receiver number…` (followed by the reason) / `Text too long` |
 | 403 | `Authorization failed for sendsms` |
 
 **Delivery reports.** For each event whose bit is in `dlr-mask`, the server calls

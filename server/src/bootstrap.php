@@ -20,6 +20,8 @@ function defaults(): array
         'daily_cap' => 200,            // new phones: messages in any 24 hours
         'message_ttl_seconds' => 3600, // new clients: queued longer than this → expired (0 = never)
         'max_text_length' => 1000,
+        // Country code for numbers sent without + or 00 (e.g. '351'); '' = such numbers are international.
+        'default_country_code' => '',
         'keep_text' => false,          // keep the text after the final state
         'retention_days' => 30,        // then the message row is deleted
         'callback_timeout' => 5,
@@ -228,16 +230,97 @@ function normalize_code(string $code): string
 }
 
 /** International number: digits with a leading "+"; "00" prefix accepted. */
-function normalize_number(string $n): ?string
+/**
+ * Digits after the country code, [min, max, country], for the countries checked strictly.
+ * Country codes are prefix-free, so the first match by length 1–3 is the right one.
+ * Other countries only get the general E.164 check (7 to 15 digits in all).
+ */
+const NATIONAL_LENGTHS = [
+    '1' => [10, 10, 'USA/Canada'], '7' => [10, 10, 'Russia/Kazakhstan'], '20' => [8, 10, 'Egypt'],
+    '27' => [9, 9, 'South Africa'], '30' => [10, 10, 'Greece'], '31' => [9, 9, 'Netherlands'],
+    '32' => [8, 9, 'Belgium'], '33' => [9, 9, 'France'], '34' => [9, 9, 'Spain'], '36' => [8, 9, 'Hungary'],
+    '39' => [6, 11, 'Italy'], '40' => [9, 9, 'Romania'], '41' => [9, 9, 'Switzerland'],
+    '44' => [9, 10, 'United Kingdom'], '45' => [8, 8, 'Denmark'], '47' => [8, 8, 'Norway'],
+    '48' => [9, 9, 'Poland'], '49' => [6, 13, 'Germany'], '52' => [10, 10, 'Mexico'],
+    '54' => [10, 11, 'Argentina'], '55' => [10, 11, 'Brazil'], '61' => [9, 9, 'Australia'],
+    '81' => [9, 10, 'Japan'], '91' => [10, 10, 'India'], '93' => [9, 9, 'Afghanistan'],
+    '238' => [7, 7, 'Cape Verde'], '239' => [7, 7, 'São Tomé and Príncipe'], '244' => [9, 9, 'Angola'],
+    '245' => [7, 9, 'Guinea-Bissau'], '258' => [8, 9, 'Mozambique'], '351' => [9, 9, 'Portugal'],
+    '353' => [7, 9, 'Ireland'], '670' => [7, 8, 'Timor-Leste'], '853' => [8, 8, 'Macau'],
+];
+
+/**
+ * Normalizes a receiver to international format (+ and digits). Returns [number, null], or
+ * [null, reason] when the number cannot be right. A number without + or 00 gets the configured
+ * default_country_code, unless it already starts with it; with no default it is read as
+ * international (Kannel clients often send 351912345678).
+ */
+function check_number(string $raw): array
 {
-    $n = preg_replace('/[\s().-]/', '', $n);
+    $n = preg_replace('/[\s().\/-]/', '', trim($raw));
     if (str_starts_with($n, '00')) {
         $n = '+' . substr($n, 2);
+    } elseif (!str_starts_with($n, '+')) {
+        $cc = preg_replace('/\D/', '', (string) config()['default_country_code']);
+        $n = '+' . ($cc !== '' && !str_starts_with($n, $cc) ? $cc : '') . ltrim($n, '0');
     }
-    if (!str_starts_with($n, '+')) {
-        $n = '+' . $n;
+    if (!preg_match('/^\+[1-9][0-9]{6,14}$/', $n)) {
+        return [null, 'Invalid receiver number' . ($raw !== '' ? ' ' . $raw : '')
+            . ': use the international format, e.g. +351912345678'];
     }
-    return preg_match('/^\+[1-9][0-9]{6,14}$/', $n) ? $n : null;
+    for ($len = 1; $len <= 3; $len++) {
+        $cc = substr($n, 1, $len);
+        if (isset(NATIONAL_LENGTHS[$cc])) {
+            [$min, $max, $country] = NATIONAL_LENGTHS[$cc];
+            $digits = strlen($n) - 1 - $len;
+            if ($digits < $min || $digits > $max) {
+                return [null, "Invalid receiver number $n: numbers in $country (+$cc) have "
+                    . ($min === $max ? $min : "$min to $max") . ' digits after the country code, this one has '
+                    . $digits . '. Is the country code missing (e.g. +351912345678)?'];
+            }
+            break;
+        }
+    }
+    return [$n, null];
+}
+
+function normalize_number(string $n): ?string
+{
+    return check_number($n)[0];
+}
+
+/**
+ * Plain-language explanation of an error a phone reported (Android's SmsManager RESULT_*
+ * names, as the app sends them), or null when there is none.
+ */
+function error_hint(string $error): ?string
+{
+    $hints = [
+        'The phone\'s modem refused the message. Most often the number is wrong or incomplete (check the country code).'
+            => ['RIL_MODEM_ERR', 'RIL_INVALID_ARGUMENTS', 'INVALID_SMS_FORMAT', 'RIL_ENCODING_ERR', 'INVALID_SMSC_ADDRESS', 'RIL_INVALID_SMSC_ADDRESS'],
+        'The phone has no mobile network: no signal, airplane mode or no SIM card.'
+            => ['NO_SERVICE', 'RADIO_OFF', 'RADIO_NOT_AVAILABLE', 'NETWORK_NOT_READY', 'RIL_SIM_ABSENT'],
+        'The operator rejected the message: check that the SIM has credit and may send SMS.'
+            => ['NETWORK_REJECT', 'OPERATION_NOT_ALLOWED', 'RIL_SMS_SEND_FAIL_RETRY', 'REQUEST_NOT_SUPPORTED'],
+        'Android needs a default SMS app on the phone (e.g. Messages): choose one in the phone\'s settings.'
+            => ['NO_DEFAULT_SMS_APP'],
+        'Android\'s own limit on SMS sent by an app was reached; it resets after a while.'
+            => ['LIMIT_EXCEEDED'],
+        'Android blocked a message to a short (premium) number.'
+            => ['SHORT_CODE_NOT_ALLOWED', 'SHORT_CODE_NEVER_ALLOWED'],
+        'The SIM only allows numbers on its fixed dialling list (FDN).'
+            => ['FDN_CHECK_FAILURE'],
+        'The phone\'s radio did not answer in time.'
+            => ['no answer from the radio'],
+    ];
+    foreach ($hints as $hint => $keys) {
+        foreach ($keys as $k) {
+            if ($error !== '' && str_contains($error, $k)) {
+                return $hint;
+            }
+        }
+    }
+    return null;
 }
 
 // GSM 03.38 alphabet: basic characters cost one unit, extension characters two.

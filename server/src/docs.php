@@ -50,7 +50,11 @@ function docs_page(string $base): void
 
         . '<section class="card" id="text"><h2>3. Text, accents and long messages</h2>'
         . '<p>Send the text as UTF-8; numbers in international format (<code>+351912345678</code>; '
-        . '<code>00351…</code> is also accepted). The text may have up to <b>' . (int) $cfg['max_text_length']
+        . '<code>00351…</code> is also accepted). A number whose length does not fit its country code '
+        . '(e.g. <code>+912345678</code>, a Portuguese number without <code>+351</code>) is refused with the reason'
+        . (($dcc = preg_replace('/\D/', '', (string) $cfg['default_country_code'])) !== ''
+            ? '; a number without <code>+</code> or <code>00</code> gets <code>+' . $dcc . '</code>' : '')
+        . '. The text may have up to <b>' . (int) $cfg['max_text_length']
         . ' characters</b>.</p>'
         . '<p>An SMS carries 160 characters of the basic GSM alphabet. <b>A single character outside it '
         . 'switches the whole message to Unicode</b>, which carries only 70. Longer texts are split into parts '
@@ -154,7 +158,7 @@ TXT)
         . '<tr><td><code>dlr-mask</code></td><td>reports wanted: 1 delivered + 2 not delivered + 8 sent + 16 failed (27 = all); default 19 when only <code>dlr-url</code> is given</td></tr></table>'
         . '<p>Answer <b>202</b> <code>0: Accepted for delivery</code>, with the message id in the '
         . '<code>X-Message-Id</code> header (several ids comma-separated). Errors: 400 with the reason '
-        . '(<code>Missing receiver number</code>, <code>Invalid receiver number</code>, <code>Missing text</code>, '
+        . '(<code>Missing receiver number</code>, <code>Invalid receiver number</code> followed by why, <code>Missing text</code>, '
         . '<code>Text too long</code>), 403 <code>Authorization failed for sendsms</code>, 429 when locked out.</p>'
         . '<h3>curl</h3>' . $c('bash', <<<'TXT'
 curl -i {BASE}/cgi-bin/sendsms \

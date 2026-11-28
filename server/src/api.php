@@ -71,9 +71,9 @@ function validate_send(array $receivers, string $text): array
     }
     $numbers = [];
     foreach ($receivers as $r) {
-        $n = normalize_number((string) $r);
+        [$n, $error] = check_number((string) $r);
         if ($n === null) {
-            return [[], 'Invalid receiver number'];
+            return [[], $error];
         }
         $numbers[] = $n;
     }

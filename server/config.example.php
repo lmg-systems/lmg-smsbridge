@@ -17,6 +17,10 @@ return [
     // Starting message lifetime for new clients, in seconds (0 = never expires).
     // 'message_ttl_seconds' => 3600,
 
+    // Country code for numbers that clients send without + or 00 (e.g. 912345678 → +351912345678).
+    // Empty = such numbers are read as international (351912345678 → +351912345678).
+    // 'default_country_code' => '351',
+
     // 'poll_seconds' => 5,
     // 'lease_seconds' => 120,
     // 'max_attempts' => 3,
