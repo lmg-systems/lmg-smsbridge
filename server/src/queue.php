@@ -145,6 +145,13 @@ function may_send(array $client, array $device): bool
     return (!$client['phones_restricted'] || $linked) && (!$device['clients_restricted'] || $linked);
 }
 
+/** Phones that accept a client: open to all clients, or with this client ticked (as the client page lists them when it loads). */
+function accepting_phones(int $clientId): array
+{
+    return q("SELECT * FROM devices WHERE clients_restricted = 0 OR id IN (SELECT device_id FROM client_devices WHERE client_id = ?)
+              ORDER BY LOWER(CASE WHEN alias <> '' THEN alias ELSE name END), id", [$clientId])->fetchAll();
+}
+
 /** "first" (whoever asks first) or "balanced" (the phone with the lowest share of recent SMS, by weight). */
 function distribution_mode(): string
 {

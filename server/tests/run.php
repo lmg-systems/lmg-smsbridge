@@ -328,7 +328,7 @@ try {
     check(strpos($b, '<code>acme</code>') < strpos($b, '<code>myapp</code>')
         && strpos($b, '>Desk<') < strpos($b, '>Teste<'), 'clients sorted by name, phones by alias');
     [$c, $b] = $admin('GET', "$base/admin/phones/desk");
-    check($c === 200 && str_contains($b, '<h2>Phone: Desk</h2>'), 'phone page found by its slug');
+    check($c === 200 && str_contains($b, '<h2><span class="ttl">Phone: Desk</span>'), 'phone page found by its slug');
     [$c] = $admin('GET', "$base/admin/phones/office-phone");
     check($c === 404, 'old phone slug gives 404 after the alias changed');
     [$c, $b] = $admin('GET', "$base/admin/history?client=myapp");
@@ -443,6 +443,26 @@ try {
         && (int) $d5['weight'] === 3 && linked_ids('device_id', $p5) === [$dist], 'phone page saves clients, role and weight');
     [$c, $b] = $admin('GET', "$base/admin/clients/dist");
     check(preg_match('/name="links\[\]" value="' . $p5 . '" checked/', $b) === 1, '…and the client page shows the same link ticked');
+    // Client page: only the phones that accept the client (all clients, or this one ticked), as the page loads.
+    q('UPDATE devices SET clients_restricted = 1 WHERE id = ?', [$p6]);
+    $page = $admin('GET', "$base/admin/clients/dist")[1];
+    check(str_contains($page, 'name="links[]" value="' . $p5 . '"') && !str_contains($page, 'name="links[]" value="' . $p6 . '"'),
+        'client page lists only the phones that accept the client');
+    q('UPDATE devices SET clients_restricted = 0 WHERE id = ?', [$p6]);
+    check(!str_contains($admin('GET', "$base/admin/phones/" . val('SELECT slug FROM devices WHERE id = ?', [$p5]))[1], 'ticking it here does that too'),
+        'phone page has no note under Clients');
+    q('UPDATE clients SET active = 0 WHERE id = ?', [$dist]);
+    check(str_contains($admin('GET', "$base/admin/clients/dist")[1], '<button form="client-toggle" class="go">Resume</button>'), 'Resume is green');
+    q('UPDATE clients SET active = 1 WHERE id = ?', [$dist]);
+    q('UPDATE devices SET active = 0');
+    $dash = $admin('GET', "$base/admin")[1];
+    $nDev = (int) val('SELECT COUNT(*) FROM devices');
+    $nCli = (int) val('SELECT COUNT(*) FROM clients');
+    check(substr_count($dash, '<span class="st failed">suspended</span>') === $nDev
+        && substr_count($dash, '<span class="st failed" title="No active phone can send this client&#039;s messages">no phone</span>') === $nCli
+        && substr_count($dash, '<tr class="inactive">') === $nDev + $nCli,
+        'suspended phones and clients no phone can serve are faded, with a red chip');
+    q('UPDATE devices SET active = 1');
     check(!str_contains($b, '<h2>Access</h2>') && str_contains($b, '<button form="client-reset">Reset password</button>')
         && str_contains($b, '<button form="client-delete" class="danger">Delete client</button>') && !str_contains($b, '<h2>Delete client</h2>')
         && str_contains($b, 'data-confirm-check="I understand') && strpos($b, 'data-fold="client.phones"') < strpos($b, 'data-fold="client.limits"')
@@ -454,7 +474,9 @@ try {
         && str_contains($b, 'history?status=failed&amp;client=dist'), 'client page counts only its own messages, linked to its history');
     [$c, $b] = $admin('GET', "$base/admin/live?client=dist");
     $j = json_decode($b, true);
-    check(is_array($j) && array_keys($j) === ['stats', 'messages'] && str_contains($j['stats'], "<b>$own</b><span>Failed</span>"),
+    check(is_array($j) && array_keys($j) === ['stats', 'messages', 'sum_client_main', 'sum_client_phones', 'sum_client_limits']
+        && str_starts_with($j['sum_client_main'], 'active · username <code>dist</code>')
+        && str_contains($j['stats'], "<b>$own</b><span>Failed</span>") && $j['sum_client_phones'] === 'any phone',
         'its counters and latest messages are kept live too');
 
     // Edit pages save by themselves: background requests get JSON.
@@ -484,7 +506,10 @@ try {
         && str_contains($b, 'history?status=delivered&amp;phone=kitchen-phone'), 'phone page counts only its own messages, linked to its history');
     [$c, $b] = $admin('GET', "$base/admin/live?phone=kitchen-phone");
     $j = json_decode($b, true);
-    check(is_array($j) && array_keys($j) === ['stats', 'messages'] && str_contains($j['stats'], "<b>$mine</b><span>Delivered</span>")
+    check(is_array($j) && array_keys($j) === ['stats', 'messages', 'sum_phone_main', 'sum_phone_clients', 'sum_phone_limits', 'sum_phone_sharing']
+        && str_starts_with($j['sum_phone_main'], 'active · ')
+        && $j['sum_phone_clients'] === 'all clients' && str_starts_with($j['sum_phone_sharing'], 'main · weight')
+        && str_contains($b, 'data-live="sum_phone_limits"') === false && str_contains($j['stats'], "<b>$mine</b><span>Delivered</span>")
         && str_contains($j['messages'], 'pinned') === false && str_contains($j['messages'], '<table>'),
         'its counters and latest messages are kept live too');
     [$c, $b] = $admin('GET', "$base/admin/history?phone=kitchen-phone");
