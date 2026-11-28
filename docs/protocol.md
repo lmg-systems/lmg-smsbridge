@@ -103,7 +103,7 @@ messages this phone may send (both sides allow it), for the app's settings. The 
 on the server, which is shown instead of the phone's own name.
 
 **Next message.** `POST /device/v1/next`
-`{"app_version": "0.2.3", "info": "battery 87%, charging", "network": {"operator": "Carrier", "type": "LTE", "signal": 3}}`
+`{"app_version": "1.0.0", "info": "battery 87%, charging", "network": {"operator": "Carrier", "type": "LTE", "signal": 3}}`
 
 `network` is optional: the operator's name, the network type (`2G`, `3G`, `LTE`, `5G`) and the
 signal level from 0 to 4, as Android reports them for the SIM used for SMS. The admin page shows them.

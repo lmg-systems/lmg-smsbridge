@@ -26,8 +26,7 @@ class GatewayService : Service() {
     companion object {
         private const val CHANNEL = "gateway"
         private const val NOTIFICATION = 1
-        private const val ACTION_PAUSE = "net.lgsystems.smsbridge.PAUSE"
-        private const val ACTION_RESUME = "net.lgsystems.smsbridge.RESUME"
+        private const val ACTION_CHECK = "net.lgsystems.smsbridge.CHECK"
         private val lock = Object()
         @Volatile private var running = false
         @Volatile private var wakeRequested = false
@@ -81,8 +80,7 @@ class GatewayService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_PAUSE -> setPaused(this, true)
-            ACTION_RESUME -> setPaused(this, false)
+            ACTION_CHECK -> wake()
         }
         val n = notification()
         if (Build.VERSION.SDK_INT >= 34) {
@@ -310,20 +308,22 @@ class GatewayService : Service() {
         } else ""
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE)
-        val paused = prefs.paused
-        val toggle = PendingIntent.getService(this, 1,
-            Intent(this, GatewayService::class.java).setAction(if (paused) ACTION_RESUME else ACTION_PAUSE),
+        // The notification can only ask the server now; pausing is done in the app.
+        val check = PendingIntent.getService(this, 1,
+            Intent(this, GatewayService::class.java).setAction(ACTION_CHECK),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        return Notification.Builder(this, CHANNEL)
+        val builder = Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle(title)
             .setContentText(text)
             .setContentIntent(open)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .addAction(Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_stat),
-                if (paused) "Resume" else "Pause", toggle).build())
-            .build()
+        if (!prefs.paused) {
+            builder.addAction(Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_stat),
+                "Check now", check).build())
+        }
+        return builder.build()
     }
 }
 
