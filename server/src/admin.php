@@ -111,7 +111,10 @@ function admin(string $base, string $sub = ''): void
         $back = (string) ($_POST['back'] ?? '');
         $result = admin_action($self, (string) ($_POST['action'] ?? ''));
         if ($result !== null) {
-            $_SESSION['flash'] = [$result[0], $result[1]];
+            // Kind '' = nothing to show, only where to go.
+            if ($result[0] !== '') {
+                $_SESSION['flash'] = [$result[0], $result[1]];
+            }
             $back = $result[2] ?? $back;
         }
         header('Location: ' . (str_starts_with($back, $self) ? $back : $self));
@@ -287,7 +290,8 @@ function admin_action(string $self, string $action): ?array
                 $self, null, ['code' => $code]];
         case 'device_toggle':
             q('UPDATE devices SET active = 1 - active WHERE id = ?', [$id]);
-            return null;
+            // Back to the phone's page at its current address: the page may hold an old one (alias changed since).
+            return ($d = row('SELECT * FROM devices WHERE id = ?', [$id])) ? ['', '', device_url($self, $d)] : null;
         case 'device_delete':
             foreach (q("SELECT * FROM messages WHERE pin_device_id = ? AND status IN ('queued', 'leased')", [$id])->fetchAll() as $m) {
                 set_status($m, 'failed', 'phone removed');
@@ -366,7 +370,8 @@ function admin_action(string $self, string $action): ?array
         case 'client_reset':
             $pass = bin2hex(random_bytes(16));
             q('UPDATE clients SET password_hash = ? WHERE id = ?', [password_hash($pass, PASSWORD_DEFAULT), $id]);
-            return ['ok', 'New password: <code>' . h($pass) . '</code> — copy it now, it is not shown again.'];
+            return ['ok', 'New password: <code>' . h($pass) . '</code> — copy it now, it is not shown again.',
+                ($c = row('SELECT * FROM clients WHERE id = ?', [$id])) ? client_url($self, $c) : null];
         case 'client_delete':
             $c = row('SELECT * FROM clients WHERE id = ?', [$id]);
             if ($c === null) {
@@ -383,37 +388,41 @@ function admin_action(string $self, string $action): ?array
             return ['ok', 'Distribution between phones: ' . (distribution_mode() === 'balanced' ? 'balanced' : 'first come') . '.', $self];
         case 'client_toggle':
             q('UPDATE clients SET active = 1 - active WHERE id = ?', [$id]);
-            return null;
+            return ($c = row('SELECT * FROM clients WHERE id = ?', [$id])) ? ['', '', client_url($self, $c)] : null;
         case 'test':
         case 'client_send':
         case 'phone_send':
             // From the admin page: the dashboard sends as admin through any phone, a client's page as that
             // client, a phone's page as admin through that phone only.
-            [$numbers, $error] = validate_send([(string) ($_POST['to'] ?? '')], (string) ($_POST['text'] ?? ''));
-            if ($error !== null) {
-                return ['err', h($error)];
-            }
+            // Back to the page it came from, at that client's or phone's current address.
             $clientId = 0;
             $pin = null;
+            $here = null;
             if ($action === 'client_send') {
                 $c = row('SELECT * FROM clients WHERE id = ?', [$id]);
                 if ($c === null) {
                     return ['err', 'Client not found.', $self];
                 }
                 $clientId = (int) $c['id'];
+                $here = client_url($self, $c);
                 $warn = !$c['active'] ? ' The client is suspended: it waits until the client is resumed.' : '';
             } elseif ($action === 'phone_send') {
                 $d = row('SELECT * FROM devices WHERE id = ?', [$id]);
                 if ($d === null) {
                     return ['err', 'Phone not found.', $self];
                 }
+                $here = device_url($self, $d);
                 if (!$d['active']) {
-                    return ['err', 'This phone is suspended: resume it first.'];
+                    return ['err', 'This phone is suspended: resume it first.', $here];
                 }
                 $pin = (int) $d['id'];
             }
+            [$numbers, $error] = validate_send([(string) ($_POST['to'] ?? '')], (string) ($_POST['text'] ?? ''));
+            if ($error !== null) {
+                return ['err', h($error), $here];
+            }
             enqueue($clientId, $numbers[0], (string) $_POST['text'], 'admin', '', '', 0, 'admin', $pin);
-            return ['ok', 'Message queued.' . ($warn ?? '')];
+            return ['ok', 'Message queued.' . ($warn ?? ''), $here];
         case 'pw_generate':
             $_SESSION['pending_pw'] = [generate_admin_password(), time()];
             return ['ok', 'A new password was generated. It is not in use yet.', $self . '/password'];
@@ -1307,7 +1316,9 @@ function page(string $title, string $body): void
         . 'function save(){clearTimeout(timer);chain=chain.then(function(){show("Saving…","busy");'
         . 'return fetch(f.action,{method:"POST",body:new FormData(f),headers:{"X-Requested-With":"fetch"},credentials:"same-origin"})'
         . '.then(function(r){return r.json()}).then(function(j){if(!j.ok){show(j.message||"Not saved","err");return}show("Saved","ok",2500);'
-        . 'if(j.address&&j.address!==location.pathname){history.replaceState(null,"",j.address);f.querySelector("[name=back]").value=j.address}'
+        . 'if(j.address&&j.address!==location.pathname){var old=location.pathname;history.replaceState(null,"",j.address);'
+        // Every form on the page goes back to the new address, not only this one.
+        . 'document.querySelectorAll("input[name=back]").forEach(function(b){if(b.value===old||b.value.indexOf(old+"?")===0)b.value=j.address+b.value.slice(old.length)})}'
         . 'if(j.heading){var h2=f.querySelector("h2");if(h2)(h2.querySelector(".ttl")||h2).textContent=j.heading;document.title=j.heading.replace(/^[^:]+: /,"")+" · LG-smsBridge"}})'
         . '.catch(function(){show("Not saved — reload the page and try again","err")})})}'
         . 'f.addEventListener("change",save);f.addEventListener("input",function(e){var t=e.target.type;'

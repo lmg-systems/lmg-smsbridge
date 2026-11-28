@@ -503,6 +503,24 @@ try {
     [$c, $j] = $ajax(['alias' => 'Kitchen phone'] + $base5);
     check($c === 200 && $j['ok'] === true && $j['address'] === '/admin/phones/kitchen-phone' && $j['heading'] === 'Phone: Kitchen phone',
         'a background save answers with the new address and title');
+    // A form on the page still holds the old address (alias changed since): the server goes to the current one.
+    $location = function (array $form) use ($base, $jar): string {
+        $ch = curl_init("$base/admin");
+        curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_HEADER => true, CURLOPT_COOKIEJAR => $jar,
+            CURLOPT_COOKIEFILE => $jar, CURLOPT_POSTFIELDS => http_build_query($form)]);
+        $raw = (string) curl_exec($ch);
+        curl_close($ch);
+        return preg_match('/^Location: (\S+)/mi', $raw, $mm) ? $mm[1] : '';
+    };
+    $stale = ['csrf' => $base5['csrf'], 'id' => $p5, 'back' => '/admin/phones/old-address'];
+    check($location(['action' => 'device_toggle'] + $stale) === '/admin/phones/kitchen-phone'
+        && (int) val('SELECT active FROM devices WHERE id = ?', [$p5]) === 0
+        && $location(['action' => 'device_toggle'] + $stale) === '/admin/phones/kitchen-phone'
+        && (int) val('SELECT active FROM devices WHERE id = ?', [$p5]) === 1,
+        'Suspend/Resume after an alias change go to the phone\'s current address');
+    check($location(['action' => 'phone_send', 'to' => '+351912000009', 'text' => 'x'] + $stale) === '/admin/phones/kitchen-phone',
+        '…and so does sending from the phone\'s page');
+    q("DELETE FROM messages WHERE to_number = '+351912000009'");
     check((int) val('SELECT clients_restricted FROM devices WHERE id = ?', [$p5]) === 0 && linked_ids('device_id', $p5) === [$dist],
         '"All clients" (boxes off, none sent) keeps the links the other side relies on');
     [$c, $b] = $admin('GET', "$base/admin/phones/kitchen-phone");
