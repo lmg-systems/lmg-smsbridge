@@ -126,7 +126,13 @@ function ensure_schema(): void
 /** URL-friendly form of a name: "Poco F3 Gateway" → "poco-f3-gateway". */
 function slugify(string $s, string $fallback): string
 {
+    if (class_exists('Normalizer')) {
+        // Accents off first ("Évora" → "Evora"), the same on every system.
+        $s = preg_replace('/\p{Mn}+/u', '', (string) \Normalizer::normalize($s, \Normalizer::FORM_D));
+    }
     $ascii = function_exists('iconv') ? (string) @iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', $s) : $s;
+    // Some iconv versions write accents as marks beside the letter ("C^amara"): drop them.
+    $ascii = preg_replace('/[\^~\'`"]/', '', $ascii);
     $slug = trim(preg_replace('/[^a-z0-9]+/', '-', strtolower($ascii)), '-');
     return substr($slug, 0, 60) ?: $fallback;
 }
@@ -159,6 +165,14 @@ function migrations(): array
         "ALTER TABLE $t ADD COLUMN window_end VARCHAR(5) NOT NULL DEFAULT ''",
     ];
     return [
+        7 => [
+            // Messages sent from the admin page: origin 'admin'; without a client (client_id 0) when sent from the
+            // dashboard or a phone's page. A message pinned to a phone is only sent through that phone.
+            "ALTER TABLE messages ADD COLUMN origin VARCHAR(8) NOT NULL DEFAULT ''",
+            'ALTER TABLE messages ADD COLUMN pin_device_id INT NULL',
+            // Earlier dashboard tests were stored under the first client, with sender 'admin'.
+            "UPDATE messages SET origin = 'admin', client_id = 0 WHERE sender = 'admin' AND callback_kind = '' AND callback_url = ''",
+        ],
         6 => [
             // Which phones send which clients' messages; each side may restrict itself to its links.
             'CREATE TABLE client_devices (client_id INT NOT NULL, device_id INT NOT NULL, PRIMARY KEY (client_id, device_id))',

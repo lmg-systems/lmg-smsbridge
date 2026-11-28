@@ -104,7 +104,7 @@ function admin(string $base, string $sub = ''): void
         if ($auto) {
             $result = admin_action($self, (string) ($_POST['action'] ?? ''));
             json_response(200, ['ok' => ($result[0] ?? 'ok') === 'ok', 'message' => strip_tags((string) ($result[1] ?? 'Saved.')),
-                'address' => $result[2] ?? null, 'heading' => $result[3] ?? null]);
+                'address' => $result[2] ?? null, 'heading' => $result[3] ?? null, 'data' => $result[4] ?? null]);
             return;
         }
         // Post/redirect/get: the result is shown once, after the redirect.
@@ -132,7 +132,8 @@ function admin(string $base, string $sub = ''): void
         session_write_close();
         $client = ($_GET['client'] ?? '') !== '' ? row('SELECT * FROM clients WHERE username = ?', [(string) $_GET['client']]) : null;
         $device = ($_GET['phone'] ?? '') !== '' ? row('SELECT * FROM devices WHERE slug = ?', [(string) $_GET['phone']]) : null;
-        json_response(200, $client || $device ? ['stats' => stats_html($self, $client, $device)] : live_parts($self));
+        json_response(200, $client ? ['stats' => stats_html($self, $client), 'messages' => client_latest($self, $client)]
+            : ($device ? ['stats' => stats_html($self, null, $device), 'messages' => device_latest($self, $device)] : live_parts($self)));
     } elseif ($parts[0] === 'history' && count($parts) === 1) {
         page('History · LG-smsBridge', history($self, $flash));
     } elseif ($parts[0] === 'clients' && count($parts) === 2 && ($c = row('SELECT * FROM clients WHERE username = ?', [$key]))) {
@@ -280,12 +281,16 @@ function admin_action(string $self, string $action): ?array
             session_destroy();
             return null;
         case 'pair':
-            return ['ok', 'Pairing code (valid for 15 minutes, single use): <code class="big">'
-                . h(new_pairing_code()) . '</code>', $self];
+            $code = new_pairing_code();
+            return ['ok', 'Pairing code (valid for 15 minutes, single use): <code class="big">' . h($code) . '</code>',
+                $self, null, ['code' => $code]];
         case 'device_toggle':
             q('UPDATE devices SET active = 1 - active WHERE id = ?', [$id]);
             return null;
         case 'device_delete':
+            foreach (q("SELECT * FROM messages WHERE pin_device_id = ? AND status IN ('queued', 'leased')", [$id])->fetchAll() as $m) {
+                set_status($m, 'failed', 'phone removed');
+            }
             q("UPDATE messages SET status = 'queued', device_id = NULL, lease_until = NULL
                WHERE device_id = ? AND status = 'leased'", [$id]);
             q('DELETE FROM devices WHERE id = ?', [$id]);
@@ -314,7 +319,20 @@ function admin_action(string $self, string $action): ?array
             return ['ok', 'Phone saved.', $self . '/phones/' . rawurlencode($slug),
                 'Phone: ' . device_label(row('SELECT * FROM devices WHERE id = ?', [$id]))];
         case 'client_add':
+            $name = trim((string) ($_POST['name'] ?? ''));
             $user = strtolower(trim((string) ($_POST['username'] ?? '')));
+            if ($user === '' || ($_POST['username_auto'] ?? '') === '1') {
+                // Made from the name: lowercase, accents dropped, the rest "-"; a number is added when taken.
+                if ($name === '') {
+                    return ['err', 'Give the client a name (or a username).'];
+                }
+                $base = slugify($name, 'client');
+                $base = strlen($base) < 3 ? "$base-client" : $base;
+                $user = $base;
+                for ($n = 2; val('SELECT COUNT(*) FROM clients WHERE username = ?', [$user]); $n++) {
+                    $user = substr($base, 0, 60) . "-$n";
+                }
+            }
             if (!preg_match('/^[a-z0-9._-]{3,64}$/', $user)) {
                 return ['err', 'Invalid username (3–64 characters: letters, digits, . _ -).'];
             }
@@ -323,7 +341,7 @@ function admin_action(string $self, string $action): ?array
             }
             $pass = bin2hex(random_bytes(16));
             q('INSERT INTO clients (name, username, password_hash, ttl_seconds, created_at) VALUES (?, ?, ?, ?, ?)',
-                [trim((string) ($_POST['name'] ?? '')) ?: $user, $user, password_hash($pass, PASSWORD_DEFAULT),
+                [$name ?: $user, $user, password_hash($pass, PASSWORD_DEFAULT),
                     (int) config()['message_ttl_seconds'], time()]);
             return ['ok', 'Client created. Username <code>' . h($user) . '</code>, password <code>'
                 . h($pass) . '</code> — copy it now, it is not shown again.'];
@@ -366,16 +384,35 @@ function admin_action(string $self, string $action): ?array
             q('UPDATE clients SET active = 1 - active WHERE id = ?', [$id]);
             return null;
         case 'test':
+        case 'client_send':
+        case 'phone_send':
+            // From the admin page: the dashboard sends as admin through any phone, a client's page as that
+            // client, a phone's page as admin through that phone only.
             [$numbers, $error] = validate_send([(string) ($_POST['to'] ?? '')], (string) ($_POST['text'] ?? ''));
             if ($error !== null) {
                 return ['err', h($error)];
             }
-            $client = row('SELECT id FROM clients ORDER BY id LIMIT 1');
-            if ($client === null) {
-                return ['err', 'Create a client first.'];
+            $clientId = 0;
+            $pin = null;
+            if ($action === 'client_send') {
+                $c = row('SELECT * FROM clients WHERE id = ?', [$id]);
+                if ($c === null) {
+                    return ['err', 'Client not found.', $self];
+                }
+                $clientId = (int) $c['id'];
+                $warn = !$c['active'] ? ' The client is suspended: it waits until the client is resumed.' : '';
+            } elseif ($action === 'phone_send') {
+                $d = row('SELECT * FROM devices WHERE id = ?', [$id]);
+                if ($d === null) {
+                    return ['err', 'Phone not found.', $self];
+                }
+                if (!$d['active']) {
+                    return ['err', 'This phone is suspended: resume it first.'];
+                }
+                $pin = (int) $d['id'];
             }
-            enqueue((int) $client['id'], $numbers[0], (string) $_POST['text'], 'admin', '', '', 0);
-            return ['ok', 'Test message queued.'];
+            enqueue($clientId, $numbers[0], (string) $_POST['text'], 'admin', '', '', 0, 'admin', $pin);
+            return ['ok', 'Message queued.' . ($warn ?? '')];
         case 'pw_generate':
             $_SESSION['pending_pw'] = [generate_admin_password(), time()];
             return ['ok', 'A new password was generated. It is not in use yet.', $self . '/password'];
@@ -460,11 +497,13 @@ function form(string $self, string $action, string $label, array $hidden = [], s
 }
 
 /** A form with no visible fields, sent by a button elsewhere on the page (form="id"); optionally asks first. */
-function hidden_form(string $self, string $id, string $action, int $rowId, string $confirm = '', string $ok = '', string $okClass = ''): string
+function hidden_form(string $self, string $id, string $action, int $rowId, string $confirm = '', string $ok = '',
+                     string $okClass = '', string $check = ''): string
 {
     return '<form method="post" action="' . h($self) . '" id="' . h($id) . '" hidden'
         . ($confirm !== '' ? ' data-confirm="' . h($confirm) . '" data-confirm-ok="' . h($ok) . '"'
-            . ($okClass !== '' ? ' data-confirm-class="' . h($okClass) . '"' : '') : '') . '>' . csrf_field()
+            . ($okClass !== '' ? ' data-confirm-class="' . h($okClass) . '"' : '')
+            . ($check !== '' ? ' data-confirm-check="' . h($check) . '"' : '') : '') . '>' . csrf_field()
         . '<input type="hidden" name="action" value="' . h($action) . '"><input type="hidden" name="id" value="' . $rowId . '">'
         . '<input type="hidden" name="back" value="' . h($_SERVER['REQUEST_URI'] ?? $self) . '"></form>';
 }
@@ -536,39 +575,33 @@ function dashboard(string $self, ?array $flash): string
 
     $html .= '<section class="stats" data-live="stats">' . $live['stats'] . '</section>';
 
-    // Test
-    $dcc = preg_replace('/\D/', '', (string) config()['default_country_code']);
-    $html .= '<section class="card"><h2>Send a test</h2><form method="post" class="row" id="testform">' . csrf_field()
-        . '<input type="hidden" name="action" value="test"><span class="phonebox"><span class="flag" id="toflag" aria-hidden="true">🌐</span>'
-        . '<input class="phone" id="testto" name="to" type="tel" autocomplete="off" placeholder="+' . h($dcc ?: '351') . '…" required '
-        . 'aria-describedby="tocountry"></span>'
-        . '<input class="grow" id="testtext" name="text" placeholder="Text" value="LG-smsBridge test" required '
-        . 'maxlength="' . (int) config()['max_text_length'] . '"><button class="go">Queue</button></form>'
-        . '<div class="testinfo"><span id="tocountry" class="tocountry" aria-live="polite"></span>'
-        . '<div class="smsinfo" tabindex="0" aria-describedby="smstip"><span id="smscount"></span>'
-        . '<div class="tip" id="smstip" role="tooltip"></div></div></div></section>' . sms_counter_js() . phone_field_js();
-
-    // Clients
-    $html .= '<section class="card"><details class="fold" data-fold="clients" open><summary><h2>Clients '
-        . '<small data-live="clients_sum">' . $live['clients_sum'] . '</small></h2></summary>'
-        . '<div class="tw" data-live="clients">' . $live['clients'] . '</div><form method="post" class="row">' . csrf_field()
-        . '<input type="hidden" name="action" value="client_add">'
-        . '<input name="name" placeholder="Name (e.g. My app)"><input name="username" placeholder="username" required>'
-        . '<button>Create client</button></form></details></section>';
-
     // Phones
     $mode = distribution_mode();
     $html .= '<section class="card"><details class="fold" data-fold="phones" open><summary><h2>Phones '
         . '<small data-live="phones_sum">' . $live['phones_sum'] . '</small></h2></summary>'
-        . '<div class="tw" data-live="phones">' . $live['phones'] . '</div><div class="row between">' . form($self, 'pair', 'Pair a phone')
-        . '<form method="post" action="' . h($self) . '" class="inline dist">' . csrf_field()
-        . '<input type="hidden" name="action" value="distribution"><label class="inline-label">Distribution '
-        . '<select name="mode"><option value="first"' . ($mode === 'first' ? ' selected' : '') . '>First come</option>'
+        . '<div class="tw" data-live="phones">' . $live['phones'] . '</div>'
+        . '<div class="row pairrow"><button type="button" id="pairbtn">Pair a phone</button><span id="paircode" class="paircode" aria-live="polite"></span></div>'
+        . '<div class="distline"><label class="inline-label">Distribution <select id="distsel" name="mode">'
+        . '<option value="first"' . ($mode === 'first' ? ' selected' : '') . '>First come</option>'
         . '<option value="balanced"' . ($mode === 'balanced' ? ' selected' : '') . '>Balanced</option></select></label>'
-        . '<button class="plain">Save</button></form></div>'
+        . '<span id="diststate" class="inlinestate" role="status"></span></div>'
         . '<p class="muted">First come: the phone that asks first sends. Balanced: the next message goes to the online phone '
         . 'that has sent the fewest SMS in 24 hours for its weight. Backup phones and each phone\'s clients and limits apply in both.</p>'
         . '</details></section>';
+
+    // Clients
+    $html .= '<section class="card"><details class="fold" data-fold="clients" open><summary><h2>Clients '
+        . '<small data-live="clients_sum">' . $live['clients_sum'] . '</small></h2></summary>'
+        . '<div class="tw" data-live="clients">' . $live['clients'] . '</div><form method="post" class="row" id="clientadd">' . csrf_field()
+        . '<input type="hidden" name="action" value="client_add"><input type="hidden" name="username_auto" id="cauto" value="1">'
+        . '<input name="name" id="cname" placeholder="Name (e.g. My app)" required>'
+        . '<input name="username" id="cuser" placeholder="username (from the name)" pattern="[a-z0-9._\-]{3,64}" '
+        . 'title="3–64 characters: lowercase letters, digits, . _ -">'
+        . '<button>Create client</button></form></details></section>';
+
+    // Test
+    $html .= send_card($self, 'Send a test', 'test', 'test', [], 'smsbridge.test',
+        'Sent as <b>admin</b> (no client), through any phone that is free.');
 
     // Lockouts (only while there are any)
     if ($locks = active_lockouts()) {
@@ -584,9 +617,71 @@ function dashboard(string $self, ?array $flash): string
         $html .= '</table></div></section>';
     }
 
-    return $html . '<section class="card"><div class="head"><h2>Latest messages <small class="livestate" id="livestate"></small></h2>'
-        . '<a href="' . h("$self/history") . '">View history →</a></div><div data-live="messages">' . $live['messages'] . '</div></section>'
-        . live_js("$self/live") . fold_js();
+    return $html . latest_card("$self/history", $live['messages']) . live_js("$self/live") . fold_js() . dashboard_js();
+}
+
+/** "Latest messages" card: live or static (the choice is kept in this browser), with a link to the history. */
+function latest_card(string $historyUrl, string $table): string
+{
+    return '<section class="card"><div class="head"><h2>Latest messages</h2><span class="hlinks">'
+        . '<small class="livestate" id="livestate" role="status"></small>'
+        . '<button type="button" class="livetoggle" id="livetoggle" title="Live: the list updates by itself. Static: it stays as it is.">● Live</button>'
+        . '<a href="' . h($historyUrl) . '">View history →</a></span></div><div data-live="messages">' . $table . '</div></section>';
+}
+
+/** Dashboard: username from the client's name, pairing code beside its button, distribution saved on change. */
+function dashboard_js(): string
+{
+    return '<script>(function(){var csrf=document.querySelector("input[name=csrf]").value;'
+        . 'function post(data){var fd=new FormData();fd.append("csrf",csrf);Object.keys(data).forEach(function(k){fd.append(k,data[k])});'
+        . 'return fetch(location.pathname,{method:"POST",body:fd,headers:{"X-Requested-With":"fetch"},credentials:"same-origin"})'
+        . '.then(function(r){return r.json()})}'
+        // Username: lowercase, accents dropped, anything else → "-" (the server does the same and keeps it unique).
+        . 'var name=document.getElementById("cname"),user=document.getElementById("cuser"),auto=document.getElementById("cauto");'
+        . 'function slug(s){return s.normalize("NFD").replace(/[̀-ͯ]/g,"").toLowerCase().replace(/[^a-z0-9._-]+/g,"-")'
+        . '.replace(/-{2,}/g,"-").replace(/^[-.]+|[-.]+$/g,"").slice(0,64)}'
+        . 'name.addEventListener("input",function(){if(auto.value==="1")user.value=slug(name.value)});'
+        . 'user.addEventListener("input",function(){auto.value=user.value===""||user.value===slug(name.value)?"1":""});'
+        // Pair a phone: the code appears beside the button.
+        . 'var pb=document.getElementById("pairbtn"),pc=document.getElementById("paircode");'
+        . 'pb.addEventListener("click",function(){pb.disabled=true;post({action:"pair"}).then(function(j){pc.textContent="";'
+        . 'if(!j.ok||!j.data){pc.textContent=j.message||"No code";return}var c=document.createElement("code");c.className="big";'
+        . 'c.textContent=j.data.code;var t=document.createElement("span");t.className="muted";t.textContent="valid for 15 minutes, single use — type it in the app";'
+        . 'var b=document.createElement("button");b.type="button";b.className="copy";b.textContent="Copy";'
+        . 'b.addEventListener("click",function(){copyText(j.data.code,b)});pc.append(c,b,t);pb.textContent="New code"})'
+        . '.catch(function(){pc.textContent="Could not create a code — reload the page"}).finally(function(){pb.disabled=false})});'
+        // Distribution: saved when changed.
+        . 'var ds=document.getElementById("distsel"),st=document.getElementById("diststate");'
+        . 'ds.addEventListener("change",function(){st.textContent="Saving…";st.className="inlinestate busy";'
+        . 'post({action:"distribution",mode:ds.value}).then(function(j){st.textContent=j.ok?"Saved":(j.message||"Not saved");'
+        . 'st.className="inlinestate "+(j.ok?"ok":"err");setTimeout(function(){if(st.textContent==="Saved")st.textContent=""},2500)})'
+        . '.catch(function(){st.textContent="Not saved — reload the page";st.className="inlinestate err"})})})();</script>';
+}
+
+/**
+ * A card to send an SMS from the admin page: number with country and flag, text with the SMS counter.
+ * The last number and text are kept in this browser (under $key).
+ */
+function send_card(string $self, string $title, string $p, string $action, array $hidden, string $key, string $note): string
+{
+    $dcc = preg_replace('/\D/', '', (string) config()['default_country_code']);
+    $fields = '';
+    foreach ($hidden as $k => $v) {
+        $fields .= '<input type="hidden" name="' . h($k) . '" value="' . h($v) . '">';
+    }
+    return '<section class="card"><h2>' . h($title) . '</h2><form method="post" action="' . h($self) . '" class="row" id="' . $p . 'form">'
+        . csrf_field() . '<input type="hidden" name="action" value="' . h($action) . '">' . $fields
+        . '<input type="hidden" name="back" value="' . h($_SERVER['REQUEST_URI'] ?? $self) . '">'
+        . '<span class="phonebox"><span class="flag" id="' . $p . 'flag" aria-hidden="true">🌐</span>'
+        . '<input class="phone" id="' . $p . 'to" name="to" type="tel" autocomplete="off" placeholder="+' . h($dcc ?: '351') . '…" required '
+        . 'aria-describedby="' . $p . 'country"></span>'
+        . '<input class="grow" id="' . $p . 'text" name="text" placeholder="Text" value="LG-smsBridge test" required '
+        . 'maxlength="' . (int) config()['max_text_length'] . '"><button class="go">Queue</button></form>'
+        . '<div class="testinfo"><span id="' . $p . 'country" class="tocountry" aria-live="polite"></span>'
+        . '<div class="smsinfo" tabindex="0" aria-describedby="' . $p . 'tip"><span id="' . $p . 'count"></span>'
+        . '<div class="tip" id="' . $p . 'tip" role="tooltip"></div></div></div>'
+        . ($note !== '' ? '<p class="muted">' . $note . '</p>' : '') . '</section>'
+        . sms_counter_js($p) . phone_field_js($p, $key);
 }
 
 /**
@@ -597,7 +692,7 @@ function stats_html(string $self, ?array $client = null, ?array $device = null):
 {
     $counts = [];
     [$where, $params, $filter] = $client ? [' WHERE client_id = ?', [$client['id']], ['client' => $client['username']]]
-        : ($device ? [' WHERE device_id = ?', [$device['id']], ['phone' => $device['slug']]] : ['', [], []]);
+        : ($device ? [' WHERE (device_id = ? OR pin_device_id = ?)', [$device['id'], $device['id']], ['phone' => $device['slug']]] : ['', [], []]);
     foreach (q('SELECT status, COUNT(*) AS n FROM messages' . $where . ' GROUP BY status', $params)->fetchAll() as $r) {
         $counts[$r['status']] = (int) $r['n'];
     }
@@ -679,18 +774,22 @@ function live_parts(string $self): array
 function live_js(string $url): string
 {
     return '<script>(function(){var url=' . json_encode($url) . ',state=document.getElementById("livestate")||{},'
-        . 'timer=null,busy=false,last=Date.now(),fails=0;'
+        . 'toggle=document.getElementById("livetoggle"),key="smsbridge.static",timer=null,busy=false,fails=0;'
+        // Live / Static: in Static the latest messages stay as they are (the counters stay live).
+        . 'function mode(stat){document.querySelectorAll("[data-live=messages]").forEach(function(el){el.dataset.static=stat?"1":""});'
+        . 'if(toggle){toggle.textContent=stat?"❚❚ Static":"● Live";toggle.classList.toggle("static",stat);toggle.setAttribute("aria-pressed",stat?"false":"true")}}'
+        . 'var stat=false;try{stat=localStorage.getItem(key)==="1"}catch(e){}mode(stat);'
+        . 'if(toggle)toggle.addEventListener("click",function(){stat=!stat;try{localStorage.setItem(key,stat?"1":"0")}catch(e){}mode(stat);if(!stat)tick()});'
         . 'function tick(){clearTimeout(timer);if(document.hidden||busy)return;busy=true;'
         . 'fetch(url,{credentials:"same-origin",headers:{"X-Requested-With":"fetch"},cache:"no-store"})'
         . '.then(function(r){if(!r.ok||(r.headers.get("Content-Type")||"").indexOf("json")<0)throw r.status===200?"signed out":r.status;return r.json()})'
         . '.then(function(j){Object.keys(j).forEach(function(k){document.querySelectorAll("[data-live=\""+k+"\"]").forEach(function(el){'
-        . 'if(el.innerHTML!==j[k]&&!el.contains(document.activeElement))el.innerHTML=j[k]})});'
-        . 'fails=0;last=Date.now();state.textContent="● live";state.className="livestate on";timer=setTimeout(tick,3000)})'
+        . 'if(el.dataset.static!=="1"&&el.innerHTML!==j[k]&&!el.contains(document.activeElement))el.innerHTML=j[k]})});'
+        . 'fails=0;state.textContent="";state.className="livestate";timer=setTimeout(tick,3000)})'
         . '.catch(function(e){fails++;if(e==="signed out"){state.textContent="signed out — reload the page";state.className="livestate off";return}'
         . 'state.textContent="offline — retrying";state.className="livestate off";timer=setTimeout(tick,Math.min(60000,3000*Math.pow(2,fails)))})'
         . '.finally(function(){busy=false})}'
-        . 'document.addEventListener("visibilitychange",function(){if(!document.hidden)tick()});'
-        . 'timer=setTimeout(tick,3000);state.textContent="● live";state.className="livestate on"})();</script>';
+        . 'document.addEventListener("visibilitychange",function(){if(!document.hidden)tick()});timer=setTimeout(tick,3000)})();</script>';
 }
 
 /** Clients and Phones fold open or shut; the choice is kept in this browser. */
@@ -707,7 +806,7 @@ function fold_js(): string
  * length does not fit (the same table the server checks, NATIONAL_LENGTHS), and remembers the
  * last number and text sent from this browser.
  */
-function phone_field_js(): string
+function phone_field_js(string $p, string $key): string
 {
     // Country calling codes (ITU E.164) → ISO 3166 region; longer prefixes are tried first.
     $codes = '1:US,7:RU,76:KZ,77:KZ,20:EG,27:ZA,30:GR,31:NL,32:BE,33:FR,34:ES,36:HU,39:IT,40:RO,41:CH,43:AT,44:GB,45:DK,'
@@ -731,8 +830,8 @@ function phone_field_js(): string
     return '<script>(function(){var CODES={},LEN=' . json_encode($lengths, $flags) . ',DCC='
         . json_encode(preg_replace('/\D/', '', (string) config()['default_country_code'])) . ';'
         . json_encode($codes) . '.split(",").forEach(function(p){p=p.split(":");CODES[p[0]]=p[1]});'
-        . 'var input=document.getElementById("testto"),text=document.getElementById("testtext"),flag=document.getElementById("toflag"),'
-        . 'info=document.getElementById("tocountry"),form=document.getElementById("testform"),key="smsbridge.test",'
+        . 'var P=' . json_encode($p) . ',input=document.getElementById(P+"to"),text=document.getElementById(P+"text"),flag=document.getElementById(P+"flag"),'
+        . 'info=document.getElementById(P+"country"),form=document.getElementById(P+"form"),key=' . json_encode($key) . ','
         . 'names=window.Intl&&Intl.DisplayNames?new Intl.DisplayNames(["en"],{type:"region"}):null;'
         // Flag emoji from the two letters of the region (regional indicator symbols).
         . 'function emoji(iso){return iso==="XK"?"🇽🇰":String.fromCodePoint.apply(null,iso.split("").map(function(c){return 127397+c.charCodeAt(0)}))}'
@@ -761,7 +860,7 @@ function phone_field_js(): string
 }
 
 /** Live SMS counter for the test text: same splitting as sms_split() on the server. */
-function sms_counter_js(): string
+function sms_counter_js(string $p): string
 {
     $flags = JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP;
     return '<script>(function(){var BASIC=' . json_encode(GSM_BASIC, $flags) . ',EXT=' . json_encode(GSM_EXT, $flags) . ';'
@@ -770,7 +869,7 @@ function sms_counter_js(): string
         . 'single=gsm?160:70,per=gsm?153:67,units=0,segs=[];ch.forEach(function(c){units+=cost(c)});'
         . 'if(units<=single){if(t)segs=[t]}else{var cur="",u=0;ch.forEach(function(c){var k=cost(c);if(u+k>per){segs.push(cur);cur="";u=0}cur+=c;u+=k});segs.push(cur)}'
         . 'return{gsm:gsm,bad:bad,units:units,segs:segs,single:single,per:per,cost:cost}}'
-        . 'var input=document.getElementById("testtext"),count=document.getElementById("smscount"),tip=document.getElementById("smstip");'
+        . 'var P=' . json_encode($p) . ',input=document.getElementById(P+"text"),count=document.getElementById(P+"count"),tip=document.getElementById(P+"tip");'
         . 'function el(tag,cls,text){var e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e}'
         . 'function update(){var r=split(input.value),n=Math.max(1,r.segs.length),cap=r.segs.length>1?n*r.per:r.single;'
         . 'count.textContent=Array.from(input.value).length+" characters · "+(r.gsm?"GSM":"Unicode")+" · "+n+" SMS · "+Math.max(0,cap-r.units)+" left"+(r.segs.length>1?" before another SMS":"");'
@@ -785,6 +884,7 @@ function sms_counter_js(): string
 /**
  * An edit page: one form whose fields are spread over several cards, one card per topic.
  * There is no Save button: every change is saved at once in the background (see the autosave script).
+ * A card given as [fold key, html] can be folded; html starts with its <h2>.
  */
 function edit_cards(string $self, string $action, int $id, string $back, array $cards): string
 {
@@ -792,69 +892,97 @@ function edit_cards(string $self, string $action, int $id, string $back, array $
         . '<input type="hidden" name="action" value="' . h($action) . '"><input type="hidden" name="id" value="' . $id . '">'
         . '<input type="hidden" name="back" value="' . h($back) . '">';
     foreach ($cards as $card) {
+        if (is_array($card) && preg_match('#^<h2>(.*?)</h2>(.*)$#s', $card[1], $m)) {
+            $card = '<details class="fold" data-fold="' . h($card[0]) . '" open><summary><h2>' . $m[1] . '</h2></summary>' . $m[2] . '</details>';
+        }
         $html .= '<section class="card">' . $card . '</section>';
     }
     return $html . '</form><div id="savestate" class="savestate" role="status" aria-live="polite">Changes are saved automatically</div>';
+}
+
+/** The latest messages of one client or phone (the condition is on the messages table, alias m). */
+function latest_rows(string $where, array $params): array
+{
+    return q('SELECT m.*, c.username, d.name AS device, d.alias AS device_alias FROM messages m
+              LEFT JOIN clients c ON c.id = m.client_id LEFT JOIN devices d ON d.id = m.device_id
+              WHERE ' . $where . ' ORDER BY m.id DESC LIMIT 20', $params)->fetchAll();
+}
+
+function client_latest(string $self, array $c): string
+{
+    return messages_table($self, latest_rows('m.client_id = ?', [$c['id']]), false);
+}
+
+function device_latest(string $self, array $d): string
+{
+    return messages_table($self, latest_rows('(m.device_id = ? OR m.pin_device_id = ?)', [$d['id'], $d['id']]), false);
 }
 
 function client_page(string $self, array $c, ?array $flash): string
 {
     $phones = array_column(array_map(fn($d) => ['id' => $d['id'], 'l' => device_label($d)],
         q("SELECT * FROM devices ORDER BY LOWER(CASE WHEN alias <> '' THEN alias ELSE name END), id")->fetchAll()), 'l', 'id');
+    $days = (int) config()['retention_days'];
     return '<header><h1>LG-smsBridge</h1><a href="' . h($self) . '">← Dashboard</a></header>' . flash_html($flash)
         . '<section class="stats" data-live="stats" aria-label="Messages of this client">' . stats_html($self, $c) . '</section>'
-        . live_js("$self/live?client=" . rawurlencode($c['username']))
         . edit_cards($self, 'client_save', (int) $c['id'], client_url($self, $c), [
             '<h2>Client: ' . h($c['name']) . '</h2>'
-            . '<div class="fields"><label>Name<input name="name" value="' . h($c['name']) . '" required></label>'
-            // The two buttons belong to their own forms below (form="…"): this card is inside the autosave form.
+            . '<div class="fields three"><label>Name<input name="name" value="' . h($c['name']) . '" required></label>'
+            // The buttons belong to their own forms below (form="…"): this card is inside the autosave form.
             . '<div class="field"><label for="c-user">Username</label><div class="withbtn"><input id="c-user" value="'
-            . h($c['username']) . '" disabled><button form="client-reset" class="plain">Reset password</button></div></div>'
+            . h($c['username']) . '" disabled><button form="client-reset">Reset password</button></div></div>'
             . '<div class="field"><label for="c-status">Status</label><div class="withbtn"><input id="c-status" value="'
             . ($c['active'] ? 'active' : 'suspended') . '" disabled><button form="client-toggle"'
             . ($c['active'] ? ' class="danger">Suspend' : '>Resume') . '</button></div></div></div>'
-            . '<p class="muted oneline">The client signs in with its username and password (Kannel <code>username</code>/<code>password</code>, '
-            . 'or HTTP Basic on the JSON API).</p>',
-            limit_fields($c, 'client_id', true),
-            link_fields('Phones', 'Any phone', 'Only these phones', (bool) $c['phones_restricted'], $phones,
+            . '<div class="cardfoot"><p class="muted oneline">The client signs in with its username and password (Kannel '
+            . '<code>username</code>/<code>password</code>, or HTTP Basic on the JSON API).</p>'
+            . '<button form="client-delete" class="danger">Delete client</button></div>',
+            ['client.phones', link_fields('Phones', 'Any phone', 'Only these phones', (bool) $c['phones_restricted'], $phones,
                 linked_ids('client_id', (int) $c['id']),
                 'A phone must also accept this client: a phone set to “Only these clients” needs this client ticked on its page '
                 . '(ticking it here does that too).'
                 . (isset(stranded_clients()[(int) $c['id']]) ? ' <b class="warn">No active phone can send this client\'s messages now: '
-                    . 'they wait in the queue until they expire.</b>' : '')),
+                    . 'they wait in the queue until they expire.</b>' : ''))],
+            ['client.limits', limit_fields($c, 'client_id', true)],
         ])
         . hidden_form($self, 'client-reset', 'client_reset', (int) $c['id'], 'Reset the password of “' . $c['name'] . '”? '
             . 'The current password stops working at once: the application that uses it needs the new one.', 'Reset password')
         . hidden_form($self, 'client-toggle', 'client_toggle', (int) $c['id'], $c['active'] ? 'Suspend “' . $c['name'] . '”? '
             . 'It can no longer send until it is resumed; its queued messages wait.' : '', 'Suspend', 'danger')
-        . '<section class="card"><h2>Delete client</h2><p class="muted">The client can no longer send. Its queued messages are '
-        . 'cancelled; sent ones stay in the history until they are ' . (int) config()['retention_days'] . ' days old. '
-        . 'This cannot be undone — to stop it for a while, use Suspend.</p>'
-        . '<form method="post" action="' . h($self) . '" class="to-right" data-confirm="' . h('Delete the client “' . $c['name']
-            . '” for good? This cannot be undone.') . '" data-confirm-ok="Delete client" data-confirm-class="danger">' . csrf_field()
-        . '<input type="hidden" name="action" value="client_delete">'
-        . '<input type="hidden" name="id" value="' . (int) $c['id'] . '"><button class="danger">Delete client</button></form></section>';
+        . hidden_form($self, 'client-delete', 'client_delete', (int) $c['id'], 'Delete the client “' . $c['name'] . '”? '
+            . 'It can no longer send. Its queued messages are cancelled; sent ones stay in the history until they are '
+            . $days . ' days old. This cannot be undone — to stop it for a while, use Suspend.', 'Delete client', 'danger',
+            'I understand that this cannot be undone')
+        . send_card($self, 'Send an SMS as this client', 'cs', 'client_send', ['id' => $c['id']], 'smsbridge.client',
+            'Counts as a message of <b>' . h($c['name']) . '</b>: its limits, phones and lifetime apply. Shown as “via admin”.')
+        . latest_card("$self/history?client=" . rawurlencode($c['username']), client_latest($self, $c))
+        . live_js("$self/live?client=" . rawurlencode($c['username'])) . fold_js();
 }
 
 function device_page(string $self, array $d, ?array $flash): string
 {
+    $label = device_label($d);
     return '<header><h1>LG-smsBridge</h1><a href="' . h($self) . '">← Dashboard</a></header>' . flash_html($flash)
         . '<section class="stats" data-live="stats" aria-label="Messages of this phone">' . stats_html($self, null, $d) . '</section>'
-        . live_js("$self/live?phone=" . rawurlencode($d['slug']))
         . edit_cards($self, 'device_save', (int) $d['id'], device_url($self, $d), [
-            '<h2>Phone: ' . h(device_label($d)) . '</h2>'
-            . '<div class="fields"><label>Alias<input name="alias" value="' . h($d['alias']) . '" placeholder="' . h($d['name'])
+            '<h2>Phone: ' . h($label) . '</h2>'
+            . '<div class="fields three"><label>Alias<input name="alias" value="' . h($d['alias']) . '" placeholder="' . h($d['name'])
             . '"><small>shown instead of the phone\'s own name; empty = use the phone\'s name</small></label>'
             . '<label>Name set on the phone<input value="' . h($d['name']) . '" disabled></label>'
+            . '<div class="field"><label for="d-status">Status</label><div class="withbtn"><input id="d-status" value="'
+            . ($d['active'] ? 'active' : 'suspended') . '" disabled><button form="device-toggle"'
+            . ($d['active'] ? ' class="danger">Suspend' : '>Resume') . '</button></div></div>'
             . '<label>Device key<input value="' . h($d['device_key'] ?: '—') . '" disabled><small>identifies the phone when it pairs again</small></label>'
-            . '<label>App · last contact<input value="' . h($d['app_version'] . ' · ' . when($d['last_seen_at'])) . '" disabled></label></div>',
-            limit_fields($d, 'device_id', false),
-            link_fields('Clients', 'All clients', 'Only these clients', (bool) $d['clients_restricted'],
+            . '<label>App · last contact<input value="' . h($d['app_version'] . ' · ' . when($d['last_seen_at'])) . '" disabled></label></div>'
+            . '<div class="cardfoot"><p class="muted oneline">The phone signs in with the token it received when it was paired.</p>'
+            . '<button form="device-delete" class="danger">Remove phone</button></div>',
+            ['phone.clients', link_fields('Clients', 'All clients', 'Only these clients', (bool) $d['clients_restricted'],
                 array_column(q('SELECT id, name FROM clients ORDER BY LOWER(name), id')->fetchAll(), 'name', 'id'),
                 linked_ids('device_id', (int) $d['id']),
                 'A client may also be limited to some phones on its own page; then it must have this phone ticked '
-                . '(ticking it here does that too).'),
-            '<h2>Sharing with other phones</h2><div class="fields">'
+                . '(ticking it here does that too).')],
+            ['phone.limits', limit_fields($d, 'device_id', false)],
+            ['phone.sharing', '<h2>Sharing with other phones</h2><div class="fields">'
             . '<label>Role<select name="priority"><option value="1"' . ((int) $d['priority'] === 1 ? ' selected' : '') . '>Main</option>'
             . '<option value="2"' . ((int) $d['priority'] === 2 ? ' selected' : '') . '>Backup</option></select>'
             . '<small>a backup phone only sends messages that waited the backup delay (e.g. when the main phones are off or at their limits)</small></label>'
@@ -862,12 +990,18 @@ function device_page(string $self, array $d, ?array $flash): string
             . '<label>Weight<input type="number" min="1" max="100" name="weight" value="' . (int) $d['weight'] . '">'
             . '<small>in balanced distribution, weight 2 sends twice as many SMS as weight 1</small></label></div>'
             . '<p class="muted">Distribution between phones is now <b>' . (distribution_mode() === 'balanced' ? 'balanced' : 'first come')
-            . '</b> (changed on the dashboard, under Phones).</p>',
+            . '</b> (changed on the dashboard, under Phones).</p>'],
         ])
-        . '<section class="card"><h2>Suspend or remove</h2><div class="actions split">'
-        . form($self, 'device_toggle', $d['active'] ? 'Suspend' : 'Resume', ['id' => $d['id']], $d['active'] ? 'danger' : '')
-        . form($self, 'device_delete', 'Remove', ['id' => $d['id']], 'danger')
-        . '</div><p class="muted">A removed phone needs a new pairing code. If it pairs again, it gets its alias and limits back.</p></section>';
+        . hidden_form($self, 'device-toggle', 'device_toggle', (int) $d['id'], $d['active'] ? 'Suspend “' . $label . '”? '
+            . 'It gets no messages until it is resumed; other phones carry on.' : '', 'Suspend', 'danger')
+        . hidden_form($self, 'device-delete', 'device_delete', (int) $d['id'], 'Remove the phone “' . $label . '”? '
+            . 'It stops sending at once; a message it holds goes back to the queue, and messages sent from this page that wait '
+            . 'for it fail. A removed phone needs a new pairing code; if it pairs again, it gets its alias and limits back.',
+            'Remove phone', 'danger', 'I understand that the phone must be paired again')
+        . send_card($self, 'Send an SMS through this phone', 'ps', 'phone_send', ['id' => $d['id']], 'smsbridge.phone',
+            'Sent as <b>admin</b> (no client) and only through this phone, within its limits — to test it.')
+        . latest_card("$self/history?phone=" . rawurlencode($d['slug']), device_latest($self, $d))
+        . live_js("$self/live?phone=" . rawurlencode($d['slug'])) . fold_js();
 }
 
 function messages_table(string $self, array $rows, bool $full): string
@@ -884,7 +1018,9 @@ function messages_table(string $self, array $rows, bool $full): string
         $phone = ($m['device_alias'] ?? '') !== '' ? $m['device_alias'] : ($m['device'] ?? null);
         $html .= '<tr><td class="nowrap" title="' . date('Y-m-d H:i:s', (int) $m['created_at']) . '">'
             . ($full ? fmt_time($m['created_at']) : when($m['created_at'])) . '</td><td class="nowrap">'
-            . h($m['to_number']) . '</td><td>' . ($m['username'] !== null ? h($m['username']) : '<i class="muted">deleted client</i>') . '</td>'
+            . h($m['to_number']) . '</td><td>' . ((int) $m['client_id'] === 0 ? 'admin'
+                : ($m['username'] !== null ? h($m['username']) : '<i class="muted">deleted client</i>')
+                . (($m['origin'] ?? '') === 'admin' ? '<small class="sub">via admin</small>' : '')) . '</td>'
             . ($full ? '<td class="opt">' . h($phone ?? '—') . '</td>' : '')
             . '<td class="opt">' . (int) $m['parts'] . '</td><td><span class="st ' . h($m['status']) . '">'
             . h(STATUS_LABELS[$m['status']] ?? $m['status']) . '</span></td><td class="opt">' . (int) $m['attempts'] . '</td>'
@@ -928,12 +1064,14 @@ function history(string $self, ?array $flash): string
         $where[] = 'm.to_number LIKE ?';
         $params[] = '%' . preg_replace('/[^0-9+]/', '', $f['to']) . '%';
     }
-    if ($f['client'] !== '') {
+    if ($f['client'] === ':admin') {
+        $where[] = 'm.client_id = 0';
+    } elseif ($f['client'] !== '') {
         $where[] = 'm.client_id = (SELECT id FROM clients WHERE username = ?)';
         $params[] = $f['client'];
     }
     if ($f['phone'] !== '') {
-        $where[] = 'm.device_id = (SELECT id FROM devices WHERE slug = ?)';
+        $where[] = '(SELECT id FROM devices WHERE slug = ?) IN (m.device_id, m.pin_device_id)';
         $params[] = $f['phone'];
     }
     if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $f['from'])) {
@@ -959,7 +1097,7 @@ function history(string $self, ?array $flash): string
     foreach (STATUS_LABELS as $k => $label) {
         $status .= $opt($k, $label, $f['status']);
     }
-    $clients = $opt('', 'All clients', $f['client']);
+    $clients = $opt('', 'All clients', $f['client']) . $opt(':admin', 'admin (sent from this page)', $f['client']);
     foreach (q('SELECT username, name FROM clients ORDER BY LOWER(name), id')->fetchAll() as $c) {
         $clients .= $opt($c['username'], $c['name'], $f['client']);
     }
@@ -1025,6 +1163,13 @@ function page(string $title, string $body): void
         . '.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:4px 14px}'
         . '.ok,.err{padding:10px 14px;border-radius:8px}.ok{background:#e7f6ec;color:var(--ok)}.err{background:#fdecea;color:var(--err)}'
         . 'code.big{font-size:22px;letter-spacing:2px}'
+        . '.fields.three{grid-template-columns:repeat(3,minmax(0,1fr))}@media(max-width:700px){.fields.three{grid-template-columns:1fr}}'
+        . '.cardfoot{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}.cardfoot p{margin:0;flex:1 1 0;min-width:0}'
+        . '.pairrow{align-items:center;margin-bottom:10px}.paircode{display:inline-flex;gap:10px;align-items:center;flex-wrap:wrap}.paircode .muted{margin:0}'
+        . '.distline{display:flex;gap:10px;align-items:center;margin:4px 0}.inlinestate{font-size:13px;color:var(--mut)}'
+        . '.inlinestate.ok{color:var(--ok)}.inlinestate.err{color:var(--err)}.inlinestate.busy{color:var(--ac)}'
+        . 'button.livetoggle{height:auto;padding:2px 10px;font-size:12px;line-height:18px;border-radius:12px;background:#e7f6ec;color:var(--ok);border-color:#b7e2c4}'
+        . 'button.livetoggle.static{background:#eef0f3;color:var(--mut);border-color:var(--bd)}.dlg-check{margin:-6px 0 16px}'
         . '.field{display:grid;gap:4px;margin-bottom:12px;font-size:14px;align-content:start}.field label{display:block;margin:0}'
         . '.withbtn{display:flex;gap:8px}.withbtn input{flex:1 1 auto;width:0}.withbtn button{flex:none}'
         . 'section p.oneline{max-width:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}'
@@ -1068,6 +1213,7 @@ function page(string $title, string $body): void
         . '@media(max-width:700px){.toc ol{columns:1}.opt{display:none}.stats{grid-template-columns:repeat(3,1fr)}th,td{padding:6px 4px}.card{padding:14px 12px}}'
         . '</style></head><body><main>' . $body . '</main>'
         . '<dialog id="confirmdlg" aria-labelledby="confirmdlg-t"><form method="dialog"><h2 id="confirmdlg-t">LG-smsBridge</h2><p></p>'
+        . '<label class="opt-line dlg-check" hidden><input type="checkbox"> <span></span></label>'
         . '<div class="dlg-actions"><button value="cancel" class="plain">Cancel</button><button value="ok" class="dlg-ok">OK</button></div>'
         . '</form></dialog><script>'
         // Clipboard: navigator.clipboard only exists on HTTPS/localhost; fall back to execCommand.
@@ -1084,8 +1230,12 @@ function page(string $title, string $body): void
         . 'function askFirst(f){var d=document.getElementById("confirmdlg"),ok=d.querySelector(".dlg-ok");'
         . 'd.querySelector("p").textContent=f.dataset.confirm;ok.textContent=f.dataset.confirmOk||"OK";'
         . 'ok.className="dlg-ok "+(f.dataset.confirmClass||"");d.returnValue="";'
+        // A form with data-confirm-check needs its box ticked before OK can be pressed.
+        . 'var ck=d.querySelector(".dlg-check"),box=ck.querySelector("input");ck.hidden=!f.dataset.confirmCheck;box.checked=false;'
+        . 'ck.querySelector("span").textContent=f.dataset.confirmCheck||"";ok.disabled=!!f.dataset.confirmCheck;'
+        . 'box.onchange=function(){ok.disabled=!box.checked};'
         . 'd.onclose=function(){if(d.returnValue==="ok"){f.dataset.confirmed="1";f.requestSubmit?f.requestSubmit():f.submit()}};'
-        . 'd.showModal();ok.focus()}'
+        . 'd.showModal();(f.dataset.confirmCheck?box:ok).focus()}'
         // Esc already closes the dialog without confirming; a click outside it (on the backdrop) cancels too.
         . 'document.getElementById("confirmdlg").addEventListener("click",function(e){var r=this.getBoundingClientRect();'
         . 'if(e.target===this&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom))this.close("cancel")});'

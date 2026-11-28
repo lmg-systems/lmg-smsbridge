@@ -10,15 +10,18 @@ const FINAL_STATES = ['sent', 'delivered', 'undelivered', 'failed', 'expired'];
 // Kannel delivery report types.
 const DLR_TYPE = ['delivered' => 1, 'undelivered' => 2, 'sent' => 8, 'failed' => 16, 'expired' => 16];
 
-/** Queues one message. Returns its public id. */
+/**
+ * Queues one message. Returns its public id. Client 0 = sent from the admin page with no client;
+ * $origin 'admin' marks any message sent from the admin page; $pinDevice sends it only through that phone.
+ */
 function enqueue(int $clientId, string $to, string $text, string $sender, string $callbackKind,
-                 string $callbackUrl, int $dlrMask): string
+                 string $callbackUrl, int $dlrMask, string $origin = '', ?int $pinDevice = null): string
 {
     $uid = random_id();
     q('INSERT INTO messages (uid, client_id, to_number, sender, text, parts, status, callback_kind,
-        callback_url, dlr_mask, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        callback_url, dlr_mask, created_at, origin, pin_device_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         [$uid, $clientId, $to, mb_substr($sender, 0, 32), $text, sms_parts($text), 'queued',
-            $callbackKind, $callbackUrl, $dlrMask, time()]);
+            $callbackKind, $callbackUrl, $dlrMask, time(), $origin, $pinDevice]);
     return $uid;
 }
 
@@ -39,6 +42,13 @@ function housekeeping(): void
                 WHERE m.status = 'queued' AND c.ttl_seconds > 0 AND m.created_at < ? - c.ttl_seconds",
         [$now])->fetchAll() as $m) {
         set_status($m, 'expired', 'not sent within the time allowed for this client');
+    }
+    // Messages sent from the admin page without a client expire after the default lifetime.
+    if (($ttl = (int) $cfg['message_ttl_seconds']) > 0) {
+        foreach (q("SELECT * FROM messages WHERE status = 'queued' AND client_id = 0 AND created_at < ?", [$now - $ttl])
+                     ->fetchAll() as $m) {
+            set_status($m, 'expired', 'not sent within the time allowed');
+        }
     }
 }
 
@@ -195,6 +205,28 @@ function lease_next(array $device): array
     if ($wait > 0) {
         // Ask again within a minute at most, so a raised limit takes effect soon.
         return [null, min($wait, 60)];
+    }
+
+    // Messages sent from the admin page without a client go first: no client limits or links; one pinned
+    // to a phone goes only through it (and does not wait as a backup phone would).
+    $a = row("SELECT * FROM messages WHERE status = 'queued' AND client_id = 0 AND (pin_device_id IS NULL OR pin_device_id = ?)
+              ORDER BY id LIMIT 1", [$device['id']]);
+    if ($a !== null) {
+        $w = limit_wait('device_id', $device, $device['last_lease_at'] === null ? null : (int) $device['last_lease_at'], $now, (int) $a['parts']);
+        if ($w > 0) {
+            return [null, min($w, 60)];
+        }
+        $left = $a['pin_device_id'] === null && (int) $device['priority'] === 2
+            ? (int) $a['created_at'] + (int) $device['backup_delay'] - $now : 0;
+        if ($left <= 0) {
+            $taken = q("UPDATE messages SET status = 'leased', device_id = ?, lease_until = ?, taken_at = ?,
+                        attempts = attempts + 1 WHERE id = ? AND status = 'queued'",
+                [$device['id'], $now + $cfg['lease_seconds'], $now, $a['id']])->rowCount();
+            if ($taken === 1) {
+                q('UPDATE devices SET last_lease_at = ? WHERE id = ?', [$now, $device['id']]);
+                return [['id' => $a['uid'], 'to' => $a['to_number'], 'text' => $a['text']], 0];
+            }
+        }
     }
 
     $clients = [];

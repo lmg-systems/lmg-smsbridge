@@ -397,6 +397,14 @@ try {
     q('UPDATE devices SET active = 1 WHERE id = ?', [$p5]);
     q('UPDATE devices SET priority = 1 WHERE id = ?', [$p6]);
 
+    $m = enqueue(0, '+351912345678', 'pinned', 'admin', '', '', 0, 'admin', $p5);
+    check($next($t6)['message'] === null, 'a message sent from a phone\'s page is not taken by another phone');
+    check(($next($t5)['message']['id'] ?? '') === $m, '…only by that phone');
+    $sent($m, $t5);
+    $m = enqueue(0, '+351912345678', 'any', 'admin', '', '', 0, 'admin');
+    check(($next($t6)['message']['id'] ?? '') === $m, 'a dashboard message (no client) goes through any phone');
+    $sent($m, $t6);
+
     set_setting('distribution', 'balanced');
     $next($t5);
     $next($t6);                                                          // both online now
@@ -435,7 +443,10 @@ try {
         && (int) $d5['weight'] === 3 && linked_ids('device_id', $p5) === [$dist], 'phone page saves clients, role and weight');
     [$c, $b] = $admin('GET', "$base/admin/clients/dist");
     check(preg_match('/name="links\[\]" value="' . $p5 . '" checked/', $b) === 1, '…and the client page shows the same link ticked');
-    check(!str_contains($b, '<h2>Access</h2>') && str_contains($b, '<button form="client-reset" class="plain">Reset password</button>')
+    check(!str_contains($b, '<h2>Access</h2>') && str_contains($b, '<button form="client-reset">Reset password</button>')
+        && str_contains($b, '<button form="client-delete" class="danger">Delete client</button>') && !str_contains($b, '<h2>Delete client</h2>')
+        && str_contains($b, 'data-confirm-check="I understand') && strpos($b, 'data-fold="client.phones"') < strpos($b, 'data-fold="client.limits"')
+        && str_contains($b, 'id="csform"') && str_contains($b, 'history?client=dist"')
         && str_contains($b, '<button form="client-toggle" class="danger">Suspend</button>') && str_contains($b, 'id="client-reset" hidden data-confirm=')
         && substr_count($b, '<form') === substr_count($b, '</form>'), 'client card holds Reset password and Suspend; no Access card');
     $own = (int) val("SELECT COUNT(*) FROM messages WHERE status = 'failed' AND client_id = ?", [$dist]);
@@ -443,7 +454,8 @@ try {
         && str_contains($b, 'history?status=failed&amp;client=dist'), 'client page counts only its own messages, linked to its history');
     [$c, $b] = $admin('GET', "$base/admin/live?client=dist");
     $j = json_decode($b, true);
-    check(is_array($j) && array_keys($j) === ['stats'] && str_contains($j['stats'], "<b>$own</b><span>Failed</span>"), 'its counters are kept live too');
+    check(is_array($j) && array_keys($j) === ['stats', 'messages'] && str_contains($j['stats'], "<b>$own</b><span>Failed</span>"),
+        'its counters and latest messages are kept live too');
 
     // Edit pages save by themselves: background requests get JSON.
     $ajax = function (array $form) use ($base, $jar): array {
@@ -472,11 +484,44 @@ try {
         && str_contains($b, 'history?status=delivered&amp;phone=kitchen-phone'), 'phone page counts only its own messages, linked to its history');
     [$c, $b] = $admin('GET', "$base/admin/live?phone=kitchen-phone");
     $j = json_decode($b, true);
-    check(is_array($j) && array_keys($j) === ['stats'] && str_contains($j['stats'], "<b>$mine</b><span>Delivered</span>"),
-        'its counters are kept live too');
+    check(is_array($j) && array_keys($j) === ['stats', 'messages'] && str_contains($j['stats'], "<b>$mine</b><span>Delivered</span>")
+        && str_contains($j['messages'], 'pinned') === false && str_contains($j['messages'], '<table>'),
+        'its counters and latest messages are kept live too');
     [$c, $b] = $admin('GET', "$base/admin/history?phone=kitchen-phone");
     $n5 = (int) val('SELECT COUNT(*) FROM messages WHERE device_id = ?', [$p5]);
     check(str_contains($b, '<option value="kitchen-phone" selected>') && str_contains($b, $n5 . ' message'), 'history filters by phone');
+
+    // Dashboard: order of the cards, username from the name, pairing code and distribution in the background.
+    [$c, $b] = $admin('GET', "$base/admin");
+    check(strpos($b, '<h2>Phones') < strpos($b, '<h2>Clients') && strpos($b, '<h2>Clients') < strpos($b, '<h2>Send a test')
+        && str_contains($b, 'id="livetoggle"') && !str_contains($b, '<button class="plain">Save</button>'), 'dashboard: Phones, Clients, then Send a test');
+    $tok = $csrfOf($b);
+    $admin('POST', "$base/admin", ['csrf' => $tok, 'action' => 'client_add', 'name' => 'Câmara Municipal de Évora', 'username' => '', 'username_auto' => '1']);
+    $admin('POST', "$base/admin", ['csrf' => $tok, 'action' => 'client_add', 'name' => 'Câmara Municipal de Évora', 'username' => 'camara-municipal-de-evora', 'username_auto' => '1']);
+    check(val("SELECT COUNT(*) FROM clients WHERE username IN ('camara-municipal-de-evora', 'camara-municipal-de-evora-2')") === 2,
+        'username made from the name, kept unique');
+    [$c, $j] = $ajax(['csrf' => $tok, 'action' => 'pair']);
+    check($c === 200 && $j['ok'] && preg_match('/^[A-Z2-9]{4}-[A-Z2-9]{4}$/', $j['data']['code'] ?? '') === 1, 'Pair a phone answers with the code');
+    [$c, $j] = $ajax(['csrf' => $tok, 'action' => 'distribution', 'mode' => 'first']);
+    check($c === 200 && $j['ok'] && distribution_mode() === 'first', 'distribution is saved when changed');
+
+    // Sending from the admin pages.
+    $admin('POST', "$base/admin", ['csrf' => $tok, 'action' => 'test', 'to' => '+351912000001', 'text' => 'dash']);
+    $admin('POST', "$base/admin", ['csrf' => $tok, 'action' => 'client_send', 'id' => $dist, 'to' => '+351912000002', 'text' => 'cli']);
+    $admin('POST', "$base/admin", ['csrf' => $tok, 'action' => 'phone_send', 'id' => $p5, 'to' => '+351912000003', 'text' => 'pho']);
+    $r = fn(string $to) => row('SELECT client_id, origin, pin_device_id FROM messages WHERE to_number = ?', [$to]);
+    check($r('+351912000001') == ['client_id' => 0, 'origin' => 'admin', 'pin_device_id' => null]
+        && $r('+351912000002') == ['client_id' => $dist, 'origin' => 'admin', 'pin_device_id' => null]
+        && $r('+351912000003') == ['client_id' => 0, 'origin' => 'admin', 'pin_device_id' => $p5],
+        'dashboard sends as admin, a client page as the client, a phone page through that phone');
+    [$c, $b] = $admin('GET', "$base/admin");
+    check(preg_match('#<td class="nowrap">\+351912000001</td><td>admin</td>#', $b) === 1
+        && preg_match('#\+351912000002</td><td>dist<small class="sub">via admin</small>#', $b) === 1, 'latest messages show admin and “via admin”');
+    [$c, $b] = $admin('GET', "$base/admin/history?client=%3Aadmin");
+    check(str_contains($b, '+351912000001') && !str_contains($b, '+351912000002'), 'history filters the admin messages');
+    [$c, $b] = $admin('GET', "$base/admin/live?phone=kitchen-phone");
+    check(str_contains(json_decode($b, true)['messages'], '+351912000003'), 'a phone page lists the messages waiting for it');
+    q("DELETE FROM messages WHERE to_number IN ('+351912000001', '+351912000002', '+351912000003')");
     [$c, $j] = $ajax(['alias' => 'Kitchen phone', 'window_start' => '08:00'] + $base5);
     check($c === 200 && $j['ok'] === false && str_contains($j['message'], 'needs both times'), 'an invalid change is refused with its reason');
     [$c, $j] = $ajax(['csrf' => 'old'] + $base5);
