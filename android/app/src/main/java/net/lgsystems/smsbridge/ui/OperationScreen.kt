@@ -263,24 +263,28 @@ private fun ChecksGrid(checks: List<Check>) {
 @Composable
 private fun TodayCard(m: OperationModel) {
     Panel {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
-            Text("Today", fontSize = 16.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-            val used = m.usedDay
-            val limit = m.limitDay
-            Text(when {
-                used != null && limit != null && limit > 0 -> "$used / $limit SMS"
-                used != null -> "$used SMS · no daily limit"
-                else -> "${m.sent} SMS"
-            }, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        // The bar is the server's count (SMS parts in the last 24 hours, what its daily limit uses);
+        // the counters below are this phone's own, for today's calendar day.
+        val used = m.usedDay
+        val limit = m.limitDay
+        if (used != null) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+                Text("Last 24 h", fontSize = 16.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                Text(if (limit != null && limit > 0) "$used / $limit SMS" else "$used SMS · no daily limit",
+                    fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (limit != null && limit > 0) {
+                Spacer(Modifier.height(12.dp))
+                val share = (used.toFloat() / limit).coerceIn(0f, 1f)
+                LinearProgressIndicator(progress = { share }, modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
+                    color = if (share >= .9f) Bad else MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.surfaceVariant, drawStopIndicator = {})
+            }
+            Spacer(Modifier.height(16.dp))
         }
-        if (m.usedDay != null && m.limitDay != null && m.limitDay > 0) {
-            Spacer(Modifier.height(12.dp))
-            val share = (m.usedDay.toFloat() / m.limitDay).coerceIn(0f, 1f)
-            LinearProgressIndicator(progress = { share }, modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
-                color = if (share >= .9f) Bad else MaterialTheme.colorScheme.primary,
-                trackColor = MaterialTheme.colorScheme.surfaceVariant, drawStopIndicator = {})
-        }
-        Spacer(Modifier.height(12.dp))
+        Text("Today", fontSize = if (used != null) 13.sp else 16.sp, fontWeight = FontWeight.Medium,
+            color = if (used != null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface)
+        Spacer(Modifier.height(4.dp))
         Row {
             Count(m.sent, "Sent", Modifier.weight(1f))
             Count(m.delivered, "Delivered", Modifier.weight(1f))
