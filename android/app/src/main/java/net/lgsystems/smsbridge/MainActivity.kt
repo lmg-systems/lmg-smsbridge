@@ -118,8 +118,18 @@ class MainActivity : ComponentActivity() {
                 onKeepScreenOn = { prefs.keepScreenOn = it; bump++ },
                 onActivityDays = { prefs.activityDays = it; bump++ },
                 onClearActivity = { ActivityLog.clear(this) },
-                onOpenSite = { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://lg-systems.net"))) })
+                onOpenSite = { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://lg-systems.net"))) },
+                onQuit = { quit() })
         }
+    }
+
+    /** Stop the gateway and quit: the service stops, it will not start again by itself, and the app closes. */
+    private fun quit() {
+        prefs.enabled = false
+        if (GatewayService.isRunning()) ActivityLog.add(this, ActivityLog.Kind.NEUTRAL, "Gateway stopped", "closed from the app")
+        GatewayService.stop(this)
+        finishAndRemoveTask()
+        window.decorView.postDelayed({ android.os.Process.killProcess(android.os.Process.myPid()) }, 500)
     }
 
     private fun startGateway() {
@@ -178,7 +188,7 @@ class MainActivity : ComponentActivity() {
             paused = prefs.paused,
             status = status,
             checks = checks,
-            sent = prefs.count("sent", day), delivered = prefs.count("delivered", day), failed = prefs.count("failed", day),
+            sent = prefs.count("sent", day), delivered = prefs.count("delivered", day), failed = prefs.count("failed", day) + prefs.count("undelivered", day),
             usedDay = usage?.optInt("used_day"), limitDay = usage?.optInt("limit_day"),
             limitsText = if (limitParts.isEmpty()) "" else "Limits set on the server: " + limitParts.joinToString(", ") + ".",
             activity = ActivityLog.recent(this),

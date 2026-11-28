@@ -305,7 +305,8 @@ class GatewayService : Service() {
         val title = phaseTitle(status.phase) + if (prefs.countsInNotification && status.phase in
             setOf(Phase.ONLINE, Phase.SENDING, Phase.PAUSED)) " · $sent sent today" else ""
         val text = if (prefs.countsInNotification) {
-            "${prefs.count("delivered", day)} delivered, ${prefs.count("failed", day)} failed"
+            // Failed = not sent by the phone + not delivered by the operator, the same as the main screen.
+            "${prefs.count("delivered", day)} delivered, ${prefs.count("failed", day) + prefs.count("undelivered", day)} failed"
         } else ""
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE)

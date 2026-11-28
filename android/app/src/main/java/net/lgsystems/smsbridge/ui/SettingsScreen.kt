@@ -85,8 +85,10 @@ fun SettingsScreen(
     onActivityDays: (Int) -> Unit,
     onClearActivity: () -> Unit,
     onOpenSite: () -> Unit,
+    onQuit: () -> Unit,
 ) {
     var confirmUnpair by remember { mutableStateOf(false) }
+    var confirmQuit by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
     Screen("Settings", onBack) {
         Section("Server")
@@ -112,7 +114,7 @@ fun SettingsScreen(
             Spacer(Modifier.height(6.dp))
             Text(nameNote.ifEmpty {
                 "Name shown on the server." +
-                    if (m.alias.isNotEmpty()) "\nThe administrator set an alias for this phone: “${m.alias}”" else ""
+                    if (m.alias.isNotEmpty()) "\nThe administrator set an alias for this phone:\n“${m.alias}”" else ""
             }, fontSize = 12.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.End) {
                 if (name.trim() != m.phoneName && name.isNotBlank()) {
@@ -210,7 +212,20 @@ fun SettingsScreen(
             TextButton(onClick = onOpenSite, modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)) {
                 Text("LG-Systems · open source")
             }
+            Divider()
+            TextButton(onClick = { confirmQuit = true }, modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)) {
+                Text("Stop the gateway and quit", color = MaterialTheme.colorScheme.error)
+            }
         }
+    }
+    if (confirmQuit) {
+        AlertDialog(onDismissRequest = { confirmQuit = false }, title = { Text("Stop the gateway and quit?") },
+            text = { Text("The gateway service stops, including in the background, and the app closes. " +
+                "This phone stops asking the server for messages: they wait on the server, or go through another phone if there is one. " +
+                "It does not start again by itself, not even when the phone restarts, until you open the app and tap Start. " +
+                "The pairing and the settings are kept.") },
+            confirmButton = { TextButton(onClick = { confirmQuit = false; onQuit() }) { Text("Stop and quit", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { TextButton(onClick = { confirmQuit = false }) { Text("Cancel") } })
     }
     if (confirmUnpair) {
         AlertDialog(onDismissRequest = { confirmUnpair = false }, title = { Text("Unpair this phone?") },
