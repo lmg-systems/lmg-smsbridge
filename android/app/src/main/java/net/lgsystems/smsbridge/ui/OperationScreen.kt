@@ -36,6 +36,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -74,6 +76,7 @@ data class OperationModel(
 
 data class Check(val label: String, val value: String, val sub: String, val color: Color)
 
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun OperationScreen(
     m: OperationModel,
@@ -95,7 +98,19 @@ fun OperationScreen(
                 Icon(Icons.Default.Settings, contentDescription = "Settings")
             }
         }
+        // Pull down at the top = Check now; the spinner stays until the server answers (at most 4 s).
+        var refreshing by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+        androidx.compose.runtime.LaunchedEffect(m.status.lastContact) { refreshing = false }
+        androidx.compose.runtime.LaunchedEffect(refreshing) {
+            if (refreshing) { kotlinx.coroutines.delay(4000); refreshing = false }
+        }
+        androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+            isRefreshing = refreshing,
+            onRefresh = { if (m.paired && m.running && !m.paused) { refreshing = true; onCheckNow() } },
+            modifier = Modifier.fillMaxSize(),
+        ) {
         LazyColumn(
+            modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -115,6 +130,7 @@ fun OperationScreen(
                 item { Panel { Text("Nothing yet.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp) } }
             }
             items(m.activity.take(40)) { e -> ActivityRow(e, m.now) }
+        }
         }
     }
 }

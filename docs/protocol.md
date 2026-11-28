@@ -93,10 +93,13 @@ record (alias, limits, history) and gets a new token; the old one stops working.
 uses the Android ID, because Android 10 and later do not let ordinary apps read the IMEI.
 The Android ID survives reinstalls and updates, and changes only on a factory reset.
 
-**Name.** `POST /device/v1/hello` `{"name": "Office phone", "device_key": "…", "app_version": "0.2.0"}`
-→ `{"device_id": 3, "name": "Office phone", "alias": "Desk", "server_version": "1.0.0"}`. The app sends it when it
-starts and when the user changes the phone's name, and also to keep in touch while the phone has no
-mobile network (it then takes no messages). The administrator may set an alias
+**Name.** `POST /device/v1/hello` `{"name": "Office phone", "device_key": "…", "app_version": "0.2.0", "paused": false}`
+→ `{"device_id": 3, "name": "Office phone", "alias": "Desk", "server_version": "1.0.0", "clients": [{"name": "My app", "username": "myapp"}]}`.
+The app sends it when it starts and when the user changes the phone's name, and also to keep in touch
+while it takes no messages: with no mobile network, or paused by the user (`"paused": true`, every
+minute; the admin page then shows the phone as paused). `paused` is optional: left out, the server
+keeps what it had; asking for messages (`next`) clears it. `clients` are the active clients whose
+messages this phone may send (both sides allow it), for the app's settings. The administrator may set an alias
 on the server, which is shown instead of the phone's own name.
 
 **Next message.** `POST /device/v1/next`
@@ -113,7 +116,7 @@ signal level from 0 to 4, as Android reports them for the SIM used for SMS. The 
  "server_version": "1.0.0"}
 ```
 
-or `{"message": null, "retry_after": 5, "phone": {…}, "server_version": "1.0.0"}`. The app waits `retry_after` seconds
+or `{"message": null, "retry_after": 5, "phone": {…}, "server_version": "1.0.0"}`; both also carry `clients`, as `hello` does. The app waits `retry_after` seconds
 before asking again; with a message, it sends it and asks again at once. `client` is the username of
 the message's client (`admin` for one sent from the admin page). `phone` carries this phone's limits
 (0 = no limit), the SMS parts it used in each window and its sending window, for the app's own display.

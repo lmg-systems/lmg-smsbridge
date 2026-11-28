@@ -22,9 +22,9 @@ class Api(server: String, private val token: String = "") {
             .put("app_version", BuildConfig.VERSION_NAME))
 
     /** Reports the phone's name and app version; the answer carries the administrator's alias. */
-    fun hello(name: String, deviceKey: String): JSONObject =
+    fun hello(name: String, deviceKey: String, paused: Boolean? = null): JSONObject =
         post("/device/v1/hello", JSONObject().put("name", name).put("device_key", deviceKey)
-            .put("app_version", BuildConfig.VERSION_NAME))
+            .put("app_version", BuildConfig.VERSION_NAME).apply { if (paused != null) put("paused", paused) })
 
     /** Asks for the next message; also tells the server the battery and the mobile network. */
     fun next(info: String, network: JSONObject?): JSONObject =

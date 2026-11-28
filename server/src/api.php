@@ -239,15 +239,30 @@ function device_hello(): void
     }
     $b = json_body();
     $name = mb_substr(trim((string) ($b['name'] ?? '')), 0, 100) ?: $d['name'];
-    q('UPDATE devices SET name = ?, app_version = ?, last_seen_at = ? WHERE id = ?',
-        [$name, mb_substr((string) ($b['app_version'] ?? $d['app_version']), 0, 32), time(), $d['id']]);
+    // "paused": the app says whether the user paused it (it then keeps in touch with hello only).
+    $paused = array_key_exists('paused', $b) ? (!empty($b['paused']) ? 1 : 0) : (int) $d['paused'];
+    q('UPDATE devices SET name = ?, app_version = ?, last_seen_at = ?, paused = ? WHERE id = ?',
+        [$name, mb_substr((string) ($b['app_version'] ?? $d['app_version']), 0, 32), time(), $paused, $d['id']]);
     // Phones paired before device keys existed get theirs now.
     $key = preg_replace('/[^A-Za-z0-9._:-]/', '', mb_substr((string) ($b['device_key'] ?? ''), 0, 64));
     if ($d['device_key'] === '' && $key !== '' && !val('SELECT COUNT(*) FROM devices WHERE device_key = ?', [$key])) {
         q('UPDATE devices SET device_key = ? WHERE id = ?', [$key, $d['id']]);
     }
     update_device_slug(row('SELECT * FROM devices WHERE id = ?', [$d['id']]));
-    json_response(200, ['device_id' => (int) $d['id'], 'name' => $name, 'alias' => $d['alias'], 'server_version' => VERSION]);
+    json_response(200, ['device_id' => (int) $d['id'], 'name' => $name, 'alias' => $d['alias'], 'server_version' => VERSION,
+        'clients' => served_clients(row('SELECT * FROM devices WHERE id = ?', [$d['id']]))]);
+}
+
+/** The active clients whose messages this phone may send (both sides allow it), for the app's settings. */
+function served_clients(array $device): array
+{
+    $out = [];
+    foreach (q('SELECT * FROM clients WHERE active = 1 ORDER BY LOWER(name), id')->fetchAll() as $c) {
+        if (may_send($c, $device)) {
+            $out[] = ['name' => $c['name'], 'username' => $c['username']];
+        }
+    }
+    return $out;
 }
 
 function device_next(): void
@@ -260,7 +275,8 @@ function device_next(): void
     // The mobile network, when the app sends it: {"operator": "…", "type": "LTE", "signal": 0–4}.
     $net = is_array($b['network'] ?? null) ? $b['network'] : [];
     $signal = isset($net['signal']) && is_numeric($net['signal']) ? max(0, min(4, (int) $net['signal'])) : null;
-    q('UPDATE devices SET last_seen_at = ?, app_version = ?, info = ?, operator = ?, net_type = ?, signal_level = ? WHERE id = ?', [time(),
+    // Asking for messages means the phone is not paused.
+    q('UPDATE devices SET last_seen_at = ?, app_version = ?, info = ?, operator = ?, net_type = ?, signal_level = ?, paused = 0 WHERE id = ?', [time(),
         mb_substr((string) ($b['app_version'] ?? $d['app_version']), 0, 32),
         mb_substr((string) ($b['info'] ?? ''), 0, 255),
         mb_substr(trim((string) ($net['operator'] ?? '')), 0, 64),
@@ -281,7 +297,8 @@ function device_next(): void
         $phone["limit_$k"] = (int) $d[$f];
         $phone["used_$k"] = $used[$f];
     }
-    json_response(200, ['message' => $message, 'retry_after' => $retry, 'phone' => $phone, 'server_version' => VERSION]);
+    json_response(200, ['message' => $message, 'retry_after' => $retry, 'phone' => $phone, 'server_version' => VERSION,
+        'clients' => served_clients($d)]);
 }
 
 function device_status(string $uid): void

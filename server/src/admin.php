@@ -516,9 +516,9 @@ function network_label(array $d): string
 }
 
 /** A red status chip on its own line under a name (e.g. "suspended"), like the "failed" status. */
-function chip(string $text, string $title = ''): string
+function chip(string $text, string $title = '', string $kind = 'failed'): string
 {
-    return '<span class="chipline"><span class="st failed"' . ($title !== '' ? ' title="' . h($title) . '"' : '') . '>' . h($text) . '</span></span>';
+    return '<span class="chipline"><span class="st ' . $kind . '"' . ($title !== '' ? ' title="' . h($title) . '"' : '') . '>' . h($text) . '</span></span>';
 }
 
 /** A form with no visible fields, sent by a button elsewhere on the page (form="id"); optionally asks first. */
@@ -768,6 +768,7 @@ function live_parts(string $self): array
         $phones .= '<tr' . (!$d['active'] ? ' class="inactive"' : '') . '><td class="edit"><a class="btn" href="' . h(device_url($self, $d)) . '">Edit</a></td><td>'
             . h(device_label($d)) . ($d['alias'] !== '' ? '<small class="sub">' . h($d['name']) . '</small>' : '')
             . (!$d['active'] ? chip('suspended') : '')
+            . ($d['active'] && (int) $d['paused'] ? chip('paused', 'Paused in the app: it takes no messages until resumed there', 'paused') : '')
             . '</td><td class="nowrap"><span class="dot ' . ($online ? 'on' : 'off') . '"></span>' . when($seen)
             . '</td><td class="opt">' . h($d['info']) . (network_label($d) !== '' ? '<small class="sub">' . h(network_label($d)) . '</small>' : '')
             . '</td><td class="opt">' . h($d['app_version']) . '</td><td class="lim">'
@@ -953,7 +954,8 @@ function device_sums(array $d): array
     $seen = $d['last_seen_at'];
     $online = $seen !== null && time() - (int) $seen < max(60, (int) config()['poll_seconds'] * 6);
     return [
-        'sum_phone_main' => ($d['active'] ? 'active' : '<span class="warn">suspended</span>') . ' · '
+        'sum_phone_main' => ($d['active'] ? 'active' : '<span class="warn">suspended</span>')
+            . ((int) $d['paused'] ? ' · <span class="warn">paused in the app</span>' : '') . ' · '
             . ($online ? 'online' : 'offline') . ', last contact ' . when($seen) . ' · app ' . h($d['app_version'] ?: '—')
             . (network_label($d) !== '' ? ' · ' . h(network_label($d)) : ''),
         'sum_phone_clients' => $d['clients_restricted'] ? ($clients ? 'only ' . h(implode(', ', $clients)) : '<span class="warn">no client ticked</span>')
@@ -1035,7 +1037,7 @@ function device_page(string $self, array $d, ?array $flash): string
             . '"><small>shown instead of the phone\'s own name; empty = use the phone\'s name</small></label>'
             . '<label>Name set on the phone<input value="' . h($d['name']) . '" disabled></label>'
             . '<div class="field"><label for="d-status">Status</label><div class="withbtn"><input id="d-status" value="'
-            . ($d['active'] ? 'active' : 'suspended') . '" disabled><button form="device-toggle"'
+            . ($d['active'] ? 'active' : 'suspended') . ((int) $d['paused'] ? ' · paused in the app' : '') . '" disabled><button form="device-toggle"'
             . ($d['active'] ? ' class="danger">Suspend' : ' class="go">Resume') . '</button></div></div>'
             . '<label>Device key<input value="' . h($d['device_key'] ?: '—') . '" disabled><small>identifies the phone when it pairs again</small></label>'
             . '<label>App · last contact<input value="' . h($d['app_version'] . ' · ' . when($d['last_seen_at'])) . '" disabled></label>'
@@ -1246,7 +1248,7 @@ function page(string $title, string $body): void
         . '.stats b{display:block;font-size:22px}.stats span{color:var(--mut);font-size:13px}'
         . '.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}.dot.on{background:var(--ok)}.dot.off{background:#c4c9d2}'
         . '.st{padding:2px 8px;border-radius:10px;font-size:12px;background:#eef0f3;white-space:nowrap}.st.delivered,.st.sent{background:#e7f6ec;color:var(--ok)}'
-        . '.st.failed,.st.expired,.st.undelivered{background:#fdecea;color:var(--err)}.st.leased{background:#e8eefc;color:var(--ac)}'
+        . '.st.paused{background:#fff1dc;color:#8a4b00}.st.failed,.st.expired,.st.undelivered{background:#fdecea;color:var(--err)}.st.leased{background:#e8eefc;color:var(--ac)}'
         . '.head{display:flex;justify-content:space-between;align-items:baseline}.head h2{margin-bottom:12px}'
         . '.filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px 12px;align-items:end;margin-bottom:8px}'
         . '.filters label{margin:0;font-size:13px;color:var(--mut)}.filters input,.filters select{width:100%;height:36px}'

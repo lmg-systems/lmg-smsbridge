@@ -63,6 +63,11 @@ class Prefs(private val context: Context) {
         get() = p.getString("phone_usage", "") ?: ""
         set(v) = p.edit().putString("phone_usage", v).apply()
 
+    /** The clients this phone serves, as the server last listed them (JSON array of {name, username}). */
+    var servedClients: String
+        get() = p.getString("served_clients", "") ?: ""
+        set(v) = p.edit().putString("served_clients", v).apply()
+
     val paired get() = server.isNotEmpty() && token.isNotEmpty()
 
     /**
@@ -105,7 +110,7 @@ class Prefs(private val context: Context) {
     }
 
     fun forget() {
-        p.edit().remove("token").remove("reports").remove("phone_usage").remove("server_version")
+        p.edit().remove("token").remove("reports").remove("phone_usage").remove("server_version").remove("served_clients")
             .putBoolean("enabled", false).putBoolean("paused", false).apply()
     }
 }

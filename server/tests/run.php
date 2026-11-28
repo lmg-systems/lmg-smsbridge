@@ -121,6 +121,14 @@ try {
         'next stores the mobile network (signal capped at 4)');
     check(isset($j['phone']['limit_day'], $j['phone']['used_day'], $j['phone']['min_interval']) && $j['phone']['used_day'] === 1
         && $j['server_version'] === \SmsBridge\VERSION, 'next answers with the phone\'s limits and usage');
+    check(($j['clients'][0]['username'] ?? '') === 'myapp', 'next lists the clients this phone serves');
+    [$c, , $j] = http('POST', "$base/device/v1/hello", ['name' => 'Teste', 'paused' => true], $tok);
+    check($c === 200 && (int) val("SELECT paused FROM devices WHERE name = 'Teste'") === 1 && isset($j['clients']),
+        'hello with paused marks the phone paused, and lists its clients');
+    [$c] = http('POST', "$base/device/v1/hello", ['name' => 'Teste'], $tok);
+    check((int) val("SELECT paused FROM devices WHERE name = 'Teste'") === 1, '…a hello without the flag keeps it');
+    // (asking for messages clears it: device_next sets paused = 0; not called here, it would take a queued message)
+    q("UPDATE devices SET paused = 0 WHERE name = 'Teste'");
     [$c, , $j] = http('POST', "$base/device/v1/messages/$kid/status", ['status' => 'sent'], $tok);
     check($c === 200, 'report sent');
     [$c] = http('POST', "$base/device/v1/messages/$kid/status", ['status' => 'sent'], $tok);
@@ -461,6 +469,10 @@ try {
     check(str_contains($admin('GET', "$base/admin/clients/dist")[1], '<button form="client-toggle" class="go">Resume</button>'), 'Resume is green');
     q('UPDATE clients SET active = 1 WHERE id = ?', [$dist]);
     q('UPDATE devices SET active = 0');
+    $wasActive = (int) val('SELECT active FROM devices WHERE id = ?', [$p5]);
+    q('UPDATE devices SET paused = 1, active = 1 WHERE id = ?', [$p5]);
+    check(str_contains($admin('GET', "$base/admin")[1], '<span class="st paused"'), 'a phone paused in the app shows a "paused" chip');
+    q('UPDATE devices SET paused = 0, active = ? WHERE id = ?', [$wasActive, $p5]);
     $dash = $admin('GET', "$base/admin")[1];
     $nDev = (int) val('SELECT COUNT(*) FROM devices');
     $nCli = (int) val('SELECT COUNT(*) FROM clients');

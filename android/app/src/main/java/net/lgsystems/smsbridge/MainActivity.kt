@@ -202,6 +202,10 @@ class MainActivity : ComponentActivity() {
             appVersion = BuildConfig.VERSION_NAME,
             serverVersion = prefs.serverVersion,
             deviceKey = prefs.deviceKey,
+            clients = try {
+                val a = org.json.JSONArray(prefs.servedClients)
+                (0 until a.length()).map { a.getJSONObject(it).let { c -> c.optString("name") to c.optString("username") } }
+            } catch (e: Exception) { null },
         )
     }
 

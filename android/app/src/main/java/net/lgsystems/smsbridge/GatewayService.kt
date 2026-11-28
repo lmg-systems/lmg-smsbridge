@@ -114,27 +114,34 @@ class GatewayService : Service() {
         var greeted = false
         var lastProblem: Phase? = null
         while (running) {
+            val api = Api(prefs.server, prefs.token)
             if (prefs.paused) {
+                // Paused: tell the server (it shows "paused") and keep in touch every minute; take no messages.
                 setPhase(Phase.PAUSED)
-                pause(3600)
+                try {
+                    val started = System.currentTimeMillis()
+                    keep(api.hello(prefs.deviceName, prefs.deviceKey, paused = true))
+                    StatusStore.contact(System.currentTimeMillis() - started)
+                    prefs.lastContact = System.currentTimeMillis()
+                } catch (e: Exception) {
+                    prefs.lastError = getString(R.string.error_network, e.message ?: e.javaClass.simpleName)
+                }
+                pause(60)
                 continue
             }
-            val api = Api(prefs.server, prefs.token)
             var delay: Int
             val network = DeviceInfo.network(this)
             try {
                 if (!greeted) {
                     // Tells the server this phone's name and app version once per start.
-                    val hello = api.hello(prefs.deviceName, prefs.deviceKey)
-                    prefs.alias = hello.optString("alias")
-                    prefs.serverVersion = hello.optString("server_version")
+                    keep(api.hello(prefs.deviceName, prefs.deviceKey, paused = false))
                     greeted = true
                 }
                 flushReports(api)
                 if (!network.hasService) {
                     // No mobile network: a message taken now would only fail. Keep in touch, take none.
                     val started = System.currentTimeMillis()
-                    api.hello(prefs.deviceName, prefs.deviceKey)
+                    keep(api.hello(prefs.deviceName, prefs.deviceKey, paused = false))
                     StatusStore.contact(System.currentTimeMillis() - started)
                     prefs.lastContact = System.currentTimeMillis()
                     if (lastProblem != Phase.NO_NETWORK) {
@@ -154,6 +161,7 @@ class GatewayService : Service() {
                 prefs.lastError = ""
                 answer.optJSONObject("phone")?.let { prefs.phoneUsage = it.toString() }
                 answer.optString("server_version").takeIf { it.isNotEmpty() }?.let { prefs.serverVersion = it }
+                answer.optJSONArray("clients")?.let { prefs.servedClients = it.toString() }
                 if (lastProblem == Phase.NO_NETWORK) {
                     ActivityLog.add(this, ActivityLog.Kind.OK, "Mobile network back", listOf(network.operator, network.type).filter { it.isNotEmpty() }.joinToString(" · "))
                 } else if (lastProblem == Phase.SUSPENDED) {
@@ -245,6 +253,13 @@ class GatewayService : Service() {
         }
         flushReports(api)
         StatusStore.step(id, 4, failed = error != null)
+    }
+
+    /** Keeps what a hello answer says about this phone: alias, server version, clients served. */
+    private fun keep(hello: org.json.JSONObject) {
+        prefs.alias = hello.optString("alias")
+        hello.optString("server_version").takeIf { it.isNotEmpty() }?.let { prefs.serverVersion = it }
+        hello.optJSONArray("clients")?.let { prefs.servedClients = it.toString() }
     }
 
     private fun backoff(failures: Int) = minOf(5 * (1 shl minOf(failures - 1, 4)), 60)

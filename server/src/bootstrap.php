@@ -165,6 +165,10 @@ function migrations(): array
         "ALTER TABLE $t ADD COLUMN window_end VARCHAR(5) NOT NULL DEFAULT ''",
     ];
     return [
+        9 => [
+            // Paused in the app: the phone keeps in touch but takes no messages.
+            'ALTER TABLE devices ADD COLUMN paused INT NOT NULL DEFAULT 0',
+        ],
         8 => [
             // The mobile network the phone reports with each request: operator, type (LTE, 5G…), signal 0–4.
             "ALTER TABLE devices ADD COLUMN operator VARCHAR(64) NOT NULL DEFAULT ''",

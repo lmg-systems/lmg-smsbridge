@@ -69,6 +69,8 @@ data class SettingsModel(
     val appVersion: String,
     val serverVersion: String,
     val deviceKey: String,
+    /** Clients this phone serves (name to username), as the server last listed them; null = not known yet. */
+    val clients: List<Pair<String, String>>?,
 )
 
 @Composable
@@ -109,8 +111,8 @@ fun SettingsScreen(
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done))
             Spacer(Modifier.height(6.dp))
             Text(nameNote.ifEmpty {
-                if (m.alias.isNotEmpty()) "Shown on the server as “${m.alias}” (alias set by the administrator)."
-                else "Shown on the server. The administrator may give the phone an alias there."
+                "Name shown on the server." +
+                    if (m.alias.isNotEmpty()) "\nThe administrator set an alias for this phone: “${m.alias}”" else ""
             }, fontSize = 12.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.End) {
                 if (name.trim() != m.phoneName && name.isNotBlank()) {
@@ -122,6 +124,27 @@ fun SettingsScreen(
                 TextButton(onClick = { confirmUnpair = true }) { Text("Unpair this phone", color = MaterialTheme.colorScheme.error) }
             }
         }
+
+        Section("Clients served")
+        Panel(padding = 0) {
+            val clients = m.clients
+            when {
+                clients == null -> Text("Shown after the next contact with the server.", fontSize = 14.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(16.dp))
+                clients.isEmpty() -> Text("No client: this phone gets no messages. On the server, check the phone's Clients and each client's Phones.",
+                    fontSize = 14.sp, lineHeight = 20.sp, color = Warn, modifier = Modifier.padding(16.dp))
+                else -> clients.forEachIndexed { i, (name, user) ->
+                    if (i > 0) Divider()
+                    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text(name, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                        Text(user, fontSize = 13.sp, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+        Text("Clients whose messages this phone may send, as set on the server.", fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp))
 
         Section("Gateway")
         Panel(padding = 0) {
