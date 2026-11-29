@@ -142,6 +142,9 @@ try {
     $stored = (string) val('SELECT text FROM messages WHERE uid = ?', [$kid]);
     check(str_starts_with($stored, 'enc1:') && !str_contains($stored, '123456') && unseal($stored) === 'Código: 123456',
         'text kept after sending, encrypted in the database');
+    $e2 = seal('Olá — openssl', false);
+    check(str_starts_with($e2, 'enc2:') && unseal($e2) === 'Olá — openssl' && unseal('enc2:' . base64_encode(str_repeat('x', 40))) === null,
+        'without libsodium the text is sealed with AES-256-GCM, and read back');
     check(is_file("$dir/text.key") && (fileperms("$dir/text.key") & 0777) === 0600, 'the key is in its own file, readable only by the server'); 
     [$c] = http('POST', "$base/device/v1/messages/$kid/status", ['status' => 'delivered'], $tok);
     check($c === 200 && val('SELECT status FROM messages WHERE uid = ?', [$kid]) === 'delivered', 'report delivered');

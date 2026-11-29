@@ -305,28 +305,45 @@ function text_key(): string
     return $key;
 }
 
-/** Encrypts a text for the database ("enc1:" + base64 of nonce and ciphertext). */
-function seal(?string $text): ?string
+/**
+ * Encrypts a text for the database: "enc1:" + base64(nonce, libsodium secretbox), or "enc2:" +
+ * base64(iv, tag, AES-256-GCM) on a PHP without libsodium. Both read back on any server that has the key.
+ */
+function seal(?string $text, ?bool $sodium = null): ?string
 {
     if ($text === null) {
         return null;
     }
-    $nonce = random_bytes(SODIUM_CRYPTO_SECRETBOX_NONCEBYTES);
-    return 'enc1:' . base64_encode($nonce . sodium_crypto_secretbox($text, $nonce, text_key()));
+    if ($sodium ?? function_exists('sodium_crypto_secretbox')) {
+        $nonce = random_bytes(24);
+        return 'enc1:' . base64_encode($nonce . sodium_crypto_secretbox($text, $nonce, text_key()));
+    }
+    $iv = random_bytes(12);
+    $cipher = openssl_encrypt($text, 'aes-256-gcm', text_key(), OPENSSL_RAW_DATA, $iv, $tag);
+    return 'enc2:' . base64_encode($iv . $tag . $cipher);
 }
 
 /** The plain text of a stored one (older rows may be plain). Null when erased or unreadable. */
 function unseal(?string $stored): ?string
 {
-    if ($stored === null || !str_starts_with($stored, 'enc1:')) {
+    if ($stored === null || !preg_match('/^enc[12]:/', $stored)) {
         return $stored;
     }
     $raw = base64_decode(substr($stored, 5), true);
-    if ($raw === false || strlen($raw) <= SODIUM_CRYPTO_SECRETBOX_NONCEBYTES) {
+    if ($raw === false) {
         return null;
     }
-    $plain = sodium_crypto_secretbox_open(substr($raw, SODIUM_CRYPTO_SECRETBOX_NONCEBYTES),
-        substr($raw, 0, SODIUM_CRYPTO_SECRETBOX_NONCEBYTES), text_key());
+    if ($stored[3] === '1') {
+        if (strlen($raw) <= 24 || !function_exists('sodium_crypto_secretbox_open')) {
+            return null;
+        }
+        $plain = sodium_crypto_secretbox_open(substr($raw, 24), substr($raw, 0, 24), text_key());
+    } else {
+        if (strlen($raw) < 28) {
+            return null;
+        }
+        $plain = openssl_decrypt(substr($raw, 28), 'aes-256-gcm', text_key(), OPENSSL_RAW_DATA, substr($raw, 0, 12), substr($raw, 12, 16));
+    }
     return $plain === false ? null : $plain;
 }
 
