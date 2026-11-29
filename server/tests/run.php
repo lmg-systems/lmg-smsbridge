@@ -654,6 +654,10 @@ try {
     [$c] = http('GET', "$base/cgi-bin/sendsms?username=myapp&password=secret-1&to=%2B351912345678&text=x");
     check($c === 202, 'Unlock in the dashboard lets the client in again');
 
+    [$c, $b] = http('GET', "$base/");
+    check($c === 200 && str_contains($b, 'An SMS gateway of your own') && str_contains($b, 'href="/admin"')
+        && str_contains($b, 'href="/docs"') && str_contains($b, 'LG-smsBridge ' . VERSION), 'the root shows the welcome page');
+
     echo "Client page\n";
     q('INSERT INTO clients (name, username, password_hash, created_at) VALUES (?, ?, ?, ?)',
         ['Portal Co', 'portalco', password_hash('portal-pw', PASSWORD_DEFAULT), time()]);

@@ -296,3 +296,35 @@ TXT)
 
     page('Integration guide · LG-smsBridge', $body);
 }
+
+/** The welcome page at the server's root: what this is, and where to go. */
+function home_page(string $base): void
+{
+    $admin = $base . '/admin';
+    $docs = $base . '/docs';
+    page('LG-smsBridge · SMS gateway', '<header><h1>' . brand_mark() . 'LG-smsBridge</h1><span class="hlinks">'
+        . '<a href="' . h($docs) . '">Integration guide</a><a class="btn" href="' . h($admin) . '">Sign in</a></span></header>'
+
+        . '<section class="card"><h2>An SMS gateway of your own</h2>'
+        . '<p>LG-smsBridge lets applications send SMS through an Android phone with an ordinary SIM card. '
+        . 'An application hands its messages to this server; a phone paired with it sends them, one by one, '
+        . 'and reports whether each one was sent and delivered.</p>'
+        . '<pre class="flow">application ──HTTP──▶ this server ──queue──▶ phone ──SMS──▶ recipient</pre></section>'
+
+        . '<section class="card"><h2>How it works</h2><div class="fields">'
+        . '<div><h3>Applications</h3><p class="muted">Send through a JSON API or a Kannel-compatible interface, '
+        . 'each with its own username, password and limits.</p></div>'
+        . '<div><h3>This server</h3><p class="muted">Keeps the queue, applies the limits and sending hours, '
+        . 'retries, shares the work between phones and keeps the history.</p></div>'
+        . '<div><h3>The phone</h3><p class="muted">The LG-smsBridge app sends each message with its SIM card '
+        . 'and reports the result, so the application can follow it.</p></div></div></section>'
+
+        . '<section class="card"><h2>Where to go</h2><div class="fields">'
+        . '<div><h3><a href="' . h($admin) . '">Sign in</a></h3><p class="muted">The administrator (username '
+        . '<code>admin</code>) manages phones, clients and limits. A client signs in with its own username and '
+        . 'password to see its indicators and history and to send an SMS.</p></div>'
+        . '<div><h3><a href="' . h($docs) . '">Integration guide</a></h3><p class="muted">For developers: how an '
+        . 'application sends messages and gets their results.</p></div></div></section>'
+
+        . '<p class="muted" style="text-align:center">LG-smsBridge ' . h(VERSION) . ' · LG-Systems</p>');
+}

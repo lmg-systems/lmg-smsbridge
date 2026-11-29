@@ -60,7 +60,7 @@ try {
     } elseif ($path === '/docs') {
         docs_page($base);
     } elseif ($path === '/') {
-        text_response(200, 'lg-smsbridge ' . VERSION);
+        home_page($base);
     } else {
         text_response(404, 'Not found');
     }
