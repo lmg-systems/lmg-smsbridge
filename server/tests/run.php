@@ -295,7 +295,7 @@ try {
         'a stale form sent without a session is not a failed sign-in');
     [$c, $b] = http('GET', "$base/admin");
     check($c === 200 && str_contains($b, 'type="password"'), 'other browsers now get the sign-in form');
-    [$c] = http('POST', "$base/admin", null, [], ['password' => 'wrong']);
+    [$c] = http('POST', "$base/admin", null, [], ['username' => 'admin', 'password' => 'wrong']);
     check($c === 200, 'wrong admin password stays on sign-in');
     [$c, $b] = $admin('GET', "$base/admin");
     check(str_contains($b, 'View history'), 'dashboard links to the history');
@@ -604,7 +604,7 @@ try {
         curl_close($ch);
         return [curl_getinfo($ch, CURLINFO_RESPONSE_CODE), $body];
     };
-    $other('POST', "$base/admin", ['password' => $adminPw]);
+    $other('POST', "$base/admin", ['username' => 'admin', 'password' => $adminPw]);
     [$c, $b] = $other('GET', "$base/admin");
     check(str_contains($b, 'Admin password'), 'a second browser signs in');
     [$c, $b] = $admin('GET', "$base/admin/password");
@@ -701,13 +701,22 @@ try {
     q('UPDATE clients SET active = 0 WHERE id = ?', [$pc['id']]);
     [$c, $b] = $client('POST', "$base/admin", ['username' => 'portalco', 'password' => 'new-pw']);
     check($c === 200 && str_contains($b, 'Wrong username or password'), 'a suspended client cannot sign in');
+    [$c, $b] = $client('POST', "$base/admin", ['password' => $adminPw]);
+    check($c === 200 && !str_contains($b, 'Phones'), 'admin password without the username "admin" does not sign in');
+    [$c, $b] = $admin('GET', "$base/admin");
+    $csrfA = $csrfOf($b);
+    $n = (int) val('SELECT COUNT(*) FROM clients');
+    $admin('POST', "$base/admin", ['csrf' => $csrfA, 'action' => 'client_add', 'name' => 'X', 'username' => 'Admin']);
+    $admin('POST', "$base/admin", ['csrf' => $csrfA, 'action' => 'client_add', 'name' => 'Admin', 'username_auto' => '1']);
+    check((int) val('SELECT COUNT(*) FROM clients') === $n + 1 && !val("SELECT COUNT(*) FROM clients WHERE username = 'admin'")
+        && val("SELECT COUNT(*) FROM clients WHERE username = 'admin-2'"), 'the username "admin" is reserved for the administrator');
     q("DELETE FROM auth_failures WHERE scope = 'admin'");
 
     $jar2 = "$dir/cookies2.txt";
     $login = function (string $pw) use ($base, $jar2): array {
         $ch = curl_init("$base/admin");
         curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_COOKIEJAR => $jar2, CURLOPT_COOKIEFILE => $jar2,
-            CURLOPT_POSTFIELDS => http_build_query(['password' => $pw])]);
+            CURLOPT_POSTFIELDS => http_build_query(['username' => 'admin', 'password' => $pw])]);
         $body = (string) curl_exec($ch);
         $code = curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
         curl_close($ch);

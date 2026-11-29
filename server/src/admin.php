@@ -79,13 +79,13 @@ function admin(string $base, string $sub = ''): void
         $user = strtolower(trim((string) ($_POST['username'] ?? '')));
         if ($_SERVER['REQUEST_METHOD'] === 'POST' && $locked === 0) {
             $pass = (string) ($_POST['password'] ?? '');
-            // No username: the administrator. A username: that client, to its own page.
-            if ($user === '' && password_verify($pass, admin_hash())) {
+            // Username "admin": the administrator. Any other: that client, to its own page.
+            if ($user === 'admin' && password_verify($pass, admin_hash())) {
                 clear_failures('admin');
                 sign_in($self);
                 return;
             }
-            $c = $user !== '' ? row('SELECT * FROM clients WHERE username = ? AND active = 1', [$user]) : null;
+            $c = $user !== 'admin' ? row('SELECT * FROM clients WHERE username = ? AND active = 1', [$user]) : null;
             if ($c !== null && password_verify($pass, $c['password_hash'])) {
                 clear_failures('admin');
                 client_sign_in($self, $c);
@@ -93,7 +93,7 @@ function admin(string $base, string $sub = ''): void
             }
             record_failure('admin');
             sleep(1);
-            $error = $user === '' ? 'Wrong password.' : 'Wrong username or password.';
+            $error = 'Wrong username or password.';
             $locked = lockout_remaining('admin');
         }
         if ($locked > 0) {
@@ -103,9 +103,10 @@ function admin(string $base, string $sub = ''): void
         }
         page('Sign in · LG-smsBridge', '<form method="post" class="card narrow"><h2 class="signin">' . brand_mark() . 'LG-smsBridge</h2>'
             . ($error ? '<p class="err">' . h($error) . '</p>' : '')
-            . '<label>Username<input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" value="'
-            . h($user) . '"><small>clients only — the administrator leaves it empty</small></label>'
-            . '<label>Password<input type="password" name="password" autocomplete="current-password" autofocus required></label>'
+            . '<label>Username<input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required'
+            . ($user === '' ? ' autofocus' : '') . ' value="' . h($user) . '"></label>'
+            . '<label>Password<input type="password" name="password" autocomplete="current-password" required'
+            . ($user !== '' ? ' autofocus' : '') . '></label>'
             . '<button>Sign in</button></form>');
         return;
     }
@@ -372,12 +373,15 @@ function admin_action(string $self, string $action): ?array
                 $base = slugify($name, 'client');
                 $base = strlen($base) < 3 ? "$base-client" : $base;
                 $user = $base;
-                for ($n = 2; val('SELECT COUNT(*) FROM clients WHERE username = ?', [$user]); $n++) {
+                for ($n = 2; $user === 'admin' || val('SELECT COUNT(*) FROM clients WHERE username = ?', [$user]); $n++) {
                     $user = substr($base, 0, 60) . "-$n";
                 }
             }
             if (!preg_match('/^[a-z0-9._-]{3,64}$/', $user)) {
                 return ['err', 'Invalid username (3–64 characters: letters, digits, . _ -).'];
+            }
+            if ($user === 'admin') {
+                return ['err', 'The username “admin” is reserved for the administrator\'s sign-in.'];
             }
             if (val('SELECT COUNT(*) FROM clients WHERE username = ?', [$user])) {
                 return ['err', 'That username already exists.'];
