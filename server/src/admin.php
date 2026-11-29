@@ -1007,7 +1007,7 @@ function client_page(string $self, array $c, ?array $flash): string
                 linked_ids('client_id', (int) $c['id']),
                 'Only the phones that accept this client are listed: those set to “All clients”, and those with this client '
                 . 'ticked on their page.'
-                . (isset(stranded_clients()[(int) $c['id']]) ? ' <b class="warn">No active phone can send this client\'s messages now: '
+                . (isset(stranded_clients()[(int) $c['id']]) ? '<br><b class="warn">No active phone can send this client\'s messages now: '
                     . 'they wait in the queue until they expire.</b>' : ''), 'No phone accepts this client.'), $sums['sum_client_phones']],
             ['client.limits', limit_fields($c, 'client_id', true), $sums['sum_client_limits']],
         ])
@@ -1232,7 +1232,7 @@ function page(string $title, string $body): void
         . 'input:disabled{background:var(--bg);color:var(--mut)}label{display:grid;gap:4px;margin-bottom:12px;font-size:14px;align-content:start}'
         . 'label small{color:var(--mut);font-size:12px}'
         . 'button,a.btn{display:inline-block;box-sizing:border-box;height:36px;font:inherit;font-size:14px;line-height:20px;padding:7px 14px;border:1px solid transparent;border-radius:6px;background:#0b0c10;color:#9be3b4;cursor:pointer;vertical-align:middle;white-space:nowrap}'
-        . 'button.danger{background:var(--err);color:#fff}button.go{background:var(--ok);color:#fff}button:not(.danger):not(.go):not(.link):not(.plain):not(.copy):not(.livetoggle){border-bottom:7px solid #146c3a;padding-top:8px;padding-bottom:0}button.link{background:none;color:var(--ln);padding:0;border:0;height:auto}form.inline{display:inline}'
+        . 'button:where(:not(.link,.plain,.copy,.livetoggle)){border-bottom:7px solid #146c3a;padding-top:6px;padding-bottom:2px}button.danger{background:var(--err);color:#fff;border-bottom-color:#0b0c10}button.go{background:var(--ok);color:#fff;border-bottom-color:#0b0c10}button.link{background:none;color:var(--ln);padding:0;border:0;height:auto}form.inline{display:inline}'
         . 'a.btn{background:#fff;color:var(--ln);border-color:var(--ln)}a.btn:hover{background:#e7f3ec}'
         . '.actions{white-space:normal}.actions>*{display:inline-block;margin:2px 6px 2px 0}'
         . '.row{display:flex;gap:8px;flex-wrap:wrap}.row input{flex:1 1 10em}.row input.phone{flex:1 1 auto;width:100%;padding-left:38px}.phonebox{position:relative;display:flex;flex:0 1 13em}.phonebox .flag{position:absolute;left:10px;top:50%;transform:translateY(-50%);font-size:18px;line-height:1;pointer-events:none}.testinfo{display:flex;gap:16px;align-items:baseline;flex-wrap:wrap}.tocountry{font-size:13px;color:var(--mut);margin-top:8px}.tocountry.warn{color:var(--err)}details.fold>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:8px;user-select:none}details.fold>summary::-webkit-details-marker{display:none}details.fold>summary::before{content:"";width:7px;height:7px;border-right:2px solid var(--mut);border-bottom:2px solid var(--mut);transform:rotate(45deg);margin:0 4px 4px 2px;transition:transform .15s}details.fold:not([open])>summary::before{transform:rotate(-45deg);margin-bottom:0}details.fold:not([open])>summary h2{margin-bottom:0}details.fold>summary:focus-visible{outline:2px solid var(--ln);outline-offset:4px;border-radius:4px}.livestate{font-size:12px}.livestate.on{color:var(--ok)}.livestate.off{color:var(--err)}.row input.grow{flex:1 1 14em}'
