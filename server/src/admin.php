@@ -158,6 +158,11 @@ function admin(string $base, string $sub = ''): void
         session_write_close();
         $client = ($_GET['client'] ?? '') !== '' ? row('SELECT * FROM clients WHERE username = ?', [(string) $_GET['client']]) : null;
         $device = ($_GET['phone'] ?? '') !== '' ? row('SELECT * FROM devices WHERE slug = ?', [(string) $_GET['phone']]) : null;
+        if (!empty($_GET['conversation'])) {
+            $cc = ($_GET['client'] ?? '') !== '' ? row('SELECT * FROM clients WHERE username = ?', [(string) $_GET['client']]) : null;
+            json_response(200, ['chat' => conversation_chat((string) (normalize_number((string) ($_GET['number'] ?? '')) ?? ''), $cc)]);
+            return;
+        }
         if (!empty($_GET['inbox'])) {
             json_response(200, ['inbox' => inbound_list($self, "$self/inbox", true)[1]]);
             return;
@@ -1369,7 +1374,7 @@ function page(string $title, string $body): void
         . '.withbtn{display:flex;gap:8px}.withbtn input{flex:1 1 auto;width:0}.withbtn button{flex:none}'
         . 'section p.oneline{max-width:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}'
         . '@media(max-width:700px){section p.oneline{white-space:normal}}'
-        . '.stats{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin-top:16px}.stats>*{display:block;background:#fff;border:1px solid var(--bd);border-radius:10px;padding:10px;text-align:center;color:var(--fg)}.stats a:hover{border-color:var(--ln)}'
+        . '.stats{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin-top:16px}.stats.five{grid-template-columns:repeat(5,1fr)}.stats>*{display:block;background:#fff;border:1px solid var(--bd);border-radius:10px;padding:10px;text-align:center;color:var(--fg)}.stats a:hover{border-color:var(--ln)}'
         . '.stats b{display:block;font-size:22px}.stats span{color:var(--mut);font-size:13px}'
         . '.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}.dot.on{background:var(--ok)}.dot.off{background:#c4c9d2}'
         . '.st{padding:2px 8px;border-radius:10px;font-size:12px;background:#eef0f3;white-space:nowrap}.st.delivered,.st.sent{background:#e7f6ec;color:var(--ok)}'
@@ -1381,7 +1386,7 @@ function page(string $title, string $body): void
         . 'ul.optouts{margin:0 0 8px;padding-left:18px}ul.optouts li{margin:2px 0}'
         . '.chat{display:flex;flex-direction:column;gap:8px;margin-bottom:8px}.bubble{max-width:75%;padding:8px 12px;border-radius:12px;border:1px solid var(--bd)}'
         . '.bubble small{display:block;color:var(--mut);font-size:11px;margin-top:4px}.bubble.out{align-self:flex-end;background:#e7f3ec;border-color:#c9e6d3}'
-        . '.bubble.in{align-self:flex-start;background:#fff}.stats.instats{margin-top:-8px}'
+        . '.bubble.in{align-self:flex-start;background:#fff}'
         . 'form.reply{display:flex;gap:8px;align-items:flex-end;margin-top:12px}form.reply textarea{flex:1;font:inherit;padding:8px 10px;'
         . 'border:1px solid var(--bd);border-radius:6px;resize:vertical;min-height:44px}'
         . 'form.textdays{display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap}form.textdays input{width:5.5em;height:32px}form.textdays button{height:32px;padding:4px 12px}'
@@ -1415,7 +1420,7 @@ function page(string $title, string $body): void
         . 'pre{margin:0;padding:12px;overflow-x:auto;font-size:13px;line-height:1.45}pre.flow{background:var(--bg);border-radius:8px}'
         . 'button.copy{height:auto;padding:2px 10px;font-size:12px;line-height:16px;background:#fff;color:var(--ln);border-color:var(--bd)}button.copy.is-copied{color:var(--ok)}'
         . '.toc ol{margin:6px 0 0;padding-left:20px;columns:2}h4{font-size:13px;margin:12px 0 4px}section p,section li{max-width:75ch}'
-        . '@media(max-width:700px){.toc ol{columns:1}.opt{display:none}.stats{grid-template-columns:repeat(3,1fr)}th,td{padding:6px 4px}.card{padding:14px 12px}}'
+        . '@media(max-width:700px){.toc ol{columns:1}.opt{display:none}.stats,.stats.five{grid-template-columns:repeat(3,1fr)}th,td{padding:6px 4px}.card{padding:14px 12px}}'
         . '</style></head><body><main>' . $body . '</main>'
         . '<dialog id="confirmdlg" aria-labelledby="confirmdlg-t"><form method="dialog"><h2 id="confirmdlg-t">LG-smsBridge</h2><p></p>'
         . '<label class="opt-line dlg-check" hidden><input type="checkbox"> <span></span></label>'
@@ -1511,10 +1516,13 @@ function portal(string $self, array $c, string $sub): void
     $parts = explode('/', trim($sub, '/'));
     if ($parts[0] === 'live' && count($parts) === 1) {
         session_write_close();
+        if (!empty($_GET['conversation'])) {
+            json_response(200, ['chat' => conversation_chat((string) (normalize_number((string) ($_GET['number'] ?? '')) ?? ''), $c)]);
+            return;
+        }
         [, $table] = portal_history($self, $c);
         [, $incoming] = portal_incoming($self, $c);
-        json_response(200, ['stats' => stats_html($self, $c, null, true), 'messages' => $table,
-            'instats' => portal_inbound_stats($self, $c), 'incoming' => $incoming]);
+        json_response(200, ['stats' => portal_stats($self, $c), 'messages' => $table, 'incoming' => $incoming]);
         return;
     }
     if ($parts[0] === 'conversation' && count($parts) === 1) {
@@ -1535,8 +1543,7 @@ function portal(string $self, array $c, string $sub): void
     page($c['name'] . ' · LG-smsBridge', '<header><h1>' . brand_mark() . 'LG-smsBridge</h1><span class="hlinks">'
         . '<span class="muted">' . h($c['name']) . '</span>' . form($self, 'logout', 'Sign out', [], 'link') . '</span></header>'
         . flash_html($flash)
-        . '<section class="stats" data-live="stats" aria-label="Your messages">' . stats_html($self, $c, null, true) . '</section>'
-        . '<section class="stats instats" data-live="instats" aria-label="Messages you received">' . portal_inbound_stats($self, $c) . '</section>'
+        . '<section class="stats five" data-live="stats" aria-label="Your messages">' . portal_stats($self, $c) . '</section>'
         . send_card($self, 'Send an SMS', 'cs', 'send', [], 'smsbridge.portal',
             'Sent as <b>' . h($c['name']) . '</b>: your limits, phones and message lifetime apply.'
             . ($stranded ? '<br><b class="warn">No phone can send your messages now: they wait in the queue until they expire.</b>' : ''), '')
@@ -1560,9 +1567,10 @@ function portal_history(string $self, array $c): array
     ];
     $where = ['m.client_id = ?'];
     $params = [(int) $c['id']];
-    if (isset(STATUS_LABELS[$f['status']])) {
-        $where[] = 'm.status = ?';
-        $params[] = $f['status'];
+    if (isset(STATUS_LABELS[$f['status']]) || isset(PORTAL_GROUPS[$f['status']])) {
+        $in = PORTAL_GROUPS[$f['status']][1] ?? [$f['status']];
+        $where[] = 'm.status IN (' . implode(', ', array_fill(0, count($in), '?')) . ')';
+        array_push($params, ...$in);
     }
     if ($f['to'] !== '') {
         $where[] = 'm.to_number LIKE ?';
@@ -1586,7 +1594,7 @@ function portal_history(string $self, array $c): array
 
     $query = array_filter($f, fn($v) => $v !== '');
     $status = '<option value="">All statuses</option>';
-    foreach (STATUS_LABELS as $k => $label) {
+    foreach (array_map(fn($g) => $g[0], PORTAL_GROUPS) + STATUS_LABELS as $k => $label) {
         $status .= '<option value="' . h($k) . '"' . ($k === $f['status'] ? ' selected' : '') . '>' . h($label) . '</option>';
     }
     $filters = '<form method="get" action="' . h($self) . '#history" class="filters">'
@@ -1647,4 +1655,28 @@ function portal_settings(string $self, array $c): string
         . $row('Message lifetime', (int) $c['ttl_seconds'] > 0 ? 'A message not sent within ' . duration((int) $c['ttl_seconds'])
             . ' expires.' : 'Messages wait until they are sent; they do not expire.', '', false)
         . '</table></div></details></section>';
+}
+
+/** Status groups of the client's history, as its indicators count them. */
+const PORTAL_GROUPS = ['waiting' => ['waiting (queued or on phone)', ['queued', 'leased']],
+    'problem' => ['not delivered (failed, expired or not delivered)', ['failed', 'expired', 'undelivered']]];
+
+/**
+ * The client's indicators, one row: waiting, sent, delivered, not delivered, received. Each opens the
+ * history (or the incoming messages) with that filter.
+ */
+function portal_stats(string $self, array $c): string
+{
+    $n = [];
+    foreach (q('SELECT status, COUNT(*) AS n FROM messages WHERE client_id = ? GROUP BY status', [$c['id']])->fetchAll() as $r) {
+        $n[$r['status']] = (int) $r['n'];
+    }
+    $sum = fn(array $states) => array_sum(array_map(fn($s) => $n[$s] ?? 0, $states));
+    $received = (int) val("SELECT COUNT(*) FROM inbound_messages WHERE client_id = ? AND kind IN ('reply', 'opt_out', 'opt_in')", [$c['id']]);
+    $cell = fn(int $v, string $label, string $href) => '<a href="' . h($href) . '"><b>' . $v . '</b><span>' . $label . '</span></a>';
+    return $cell($sum(PORTAL_GROUPS['waiting'][1]), 'Waiting', "$self?status=waiting#history")
+        . $cell($n['sent'] ?? 0, 'Sent', "$self?status=sent#history")
+        . $cell($n['delivered'] ?? 0, 'Delivered', "$self?status=delivered#history")
+        . $cell($sum(PORTAL_GROUPS['problem'][1]), 'Not delivered', "$self?status=problem#history")
+        . $cell($received, 'Received', "$self#incoming");
 }

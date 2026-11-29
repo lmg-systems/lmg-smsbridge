@@ -863,10 +863,15 @@ try {
     };
     $inPage('POST', "$base/admin", ['username' => 'inapp', 'password' => 'in-pw']);
     [$c, $b] = $inPage('GET', "$base/admin");
-    check(str_contains($b, 'Received today') && str_contains($b, 'Can I change the time?') && !str_contains($b, 'Saldo baixo')
+    check(substr_count($b, 'class="stats') === 1 && str_contains($b, '<span>Received</span>') && str_contains($b, '<span>Waiting</span>') && str_contains($b, 'Can I change the time?') && !str_contains($b, 'Saldo baixo')
         && !str_contains($b, 'Test reply') && str_contains($b, '/api/v1/inbound'), 'client page shows its incoming messages only, and the pull address');
     [$c, $b] = $inPage('GET', "$base/admin/conversation?number=%2B351916000001");
     check($c === 200 && str_contains($b, 'bubble in'), 'client opens its conversation with a number');
+    [$c, $lb] = $inPage('GET', "$base/admin/live?conversation=1&number=%2B351916000001");
+    check($c === 200 && str_contains(json_decode($lb, true)['chat'] ?? '', 'bubble in') && str_contains($b, 'data-live="chat"'),
+        'the conversation updates by itself (live endpoint sends the chat)');
+    [$c, $lb] = $admin('GET', "$base/admin/live?conversation=1&client=inapp&number=%2B351916000001");
+    check(str_contains(json_decode($lb, true)['chat'] ?? '', 'Can I change the time?'), 'also in the admin');
     $inPage('POST', "$base/admin", ['csrf' => $csrfOf($b), 'action' => 'send', 'to' => '+351916000001', 'text' => 'Yes, 11:00 is fine.',
         'pin' => $pIn, 'back' => '/admin/conversation?number=%2B351916000001']);
     $r = row("SELECT * FROM messages WHERE client_id = ? AND origin = 'portal' ORDER BY id DESC LIMIT 1", [$inapp]);

@@ -251,6 +251,21 @@ function conversation_page(string $self, ?array $flash, ?array $client, bool $po
     if ($number === '') {
         return $head . '<section class="card"><h2>Conversation</h2><p class="muted">No number given.</p></section>';
     }
+    $live = "$self/live?" . http_build_query(array_filter(['conversation' => 1, 'client' => $client && !$portal ? $client['username'] : null,
+        'number' => $number]));
+    return $head . '<section class="card"><h2>Conversation with ' . h($number) . ($client && !$portal ? ' <small>' . h($client['name']) . '</small>' : '')
+        . ' <small class="livestate" id="livestate" role="status"></small></h2><div class="chat" data-live="chat">'
+        . conversation_chat($number, $client) . '</div>'
+        . conversation_form($self, $number, $client, $portal)
+        . '<p class="muted">Sent on the right, received on the left. Text is shown only while it is kept. New messages appear by themselves.</p></section>'
+        . live_js($live) . '<script>(function(){var c=document.querySelector("[data-live=chat]"),n=c.children.length;'
+        . 'new MutationObserver(function(){if(c.children.length>n){n=c.children.length;c.lastElementChild.scrollIntoView({block:"nearest",behavior:"smooth"})}})'
+        . '.observe(c,{childList:true})})();</script>';
+}
+
+/** The messages of a conversation, oldest first (the part that updates by itself). */
+function conversation_chat(string $number, ?array $client): string
+{
     $cid = $client ? (int) $client['id'] : 0;
     $items = [];
     foreach (q('SELECT * FROM messages WHERE to_number = ? AND client_id = ? ORDER BY id DESC LIMIT 200', [$number, $cid])->fetchAll() as $m) {
@@ -269,10 +284,7 @@ function conversation_page(string $self, ?array $flash, ?array $client, bool $po
             : h(INBOUND_KINDS[$m['kind']] ?? $m['kind']));
         $list .= '<div class="bubble ' . $dir . '"><div>' . $text . '</div><small>' . $meta . '</small></div>';
     }
-    return $head . '<section class="card"><h2>Conversation with ' . h($number) . ($client && !$portal ? ' <small>' . h($client['name']) . '</small>' : '')
-        . '</h2><div class="chat">' . ($list ?: '<p class="muted">No messages.</p>') . '</div>'
-        . conversation_form($self, $number, $client, $portal)
-        . '<p class="muted">Sent on the right, received on the left. Text is shown only while it is kept.</p></section>';
+    return $list ?: '<p class="muted">No messages.</p>';
 }
 
 /**
@@ -390,24 +402,14 @@ function portal_incoming(string $self, array $c): array
 {
     [$form, $table, $query] = inbound_list($self, $self, false, ["i.client_id = ?", "i.kind IN ('reply', 'opt_out', 'opt_in')"],
         [(int) $c['id']], '#incoming');
+    $failed = (int) val("SELECT COUNT(*) FROM inbound_messages WHERE client_id = ? AND delivery_status = 'failed'", [$c['id']]);
     $html = '<section class="card" id="incoming"><details class="fold" data-fold="portal.incoming" open><summary><h2>Incoming</h2></summary>'
+        . ($failed ? '<p class="warn">' . $failed . ' message' . ($failed === 1 ? '' : 's') . ' could not be delivered to your application: '
+            . '<a href="' . h($self . '?delivery=failed#incoming') . '">see which</a>.</p>' : '')
         . $form . '<div data-live="incoming">' . $table . '</div>'
         . '<p class="muted">Replies to your messages, and STOP / START from the people you write to. Open a number to see the conversation.</p>'
         . '</details></section>';
     return [$html, $table, $query];
-}
-
-/** Counters of the client's incoming messages for its page. */
-function portal_inbound_stats(string $self, array $c): string
-{
-    $id = (int) $c['id'];
-    $n = fn(string $where, array $p = []) => (int) val("SELECT COUNT(*) FROM inbound_messages WHERE client_id = ? AND kind IN ('reply', 'opt_out', 'opt_in') AND $where",
-        array_merge([$id], $p));
-    $cell = fn(int $v, string $label, string $q) => '<a href="' . h("$self?$q#incoming") . '"><b>' . $v . '</b><span>' . $label . '</span></a>';
-    return $cell($n('received_at >= ?', [strtotime('today')]), 'Received today', 'rfrom=' . date('Y-m-d'))
-        . $cell($n("delivery_status IN ('pending', 'retrying', 'waiting')"), 'To deliver', 'delivery=retrying')
-        . $cell($n("delivery_status = 'failed'"), 'Not delivered', 'delivery=failed')
-        . $cell((int) val('SELECT COUNT(*) FROM opt_outs WHERE client_id = ?', [$id]), 'Opted out', 'kind=opt_out');
 }
 
 /** The client's opt-out list, masked and read-only. */
