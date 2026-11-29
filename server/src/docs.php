@@ -21,7 +21,7 @@ function docs_page(string $base): void
     $fill = fn(string $s) => str_replace('{BASE}', $url, $s);
     $c = fn(string $lang, string $src) => code($lang, $fill($src));
 
-    $body = '<header><h1>LG-smsBridge · Integration guide</h1></header>'
+    $body = '<header><h1>' . brand_mark() . 'LG-smsBridge · Integration guide</h1></header>'
         . '<nav class="toc card"><b>Contents</b><ol>'
         . '<li><a href="#overview">How it works</a></li><li><a href="#credentials">Credentials</a></li>'
         . '<li><a href="#text">Text, accents and long messages</a></li><li><a href="#json">Sending with the JSON API</a></li>'
