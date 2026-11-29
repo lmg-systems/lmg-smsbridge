@@ -54,6 +54,17 @@ What they have in common:
   repeated id.
 - A switch in the app, "Forward incoming SMS to the server" (default on once the permission
   is granted), and a counter of messages forwarded / waiting.
+- **Messages missed while the phone was locked.** After a reboot the app cannot run until the
+  phone is unlocked for the first time (its storage is encrypted with the user's
+  credentials); `SMS_RECEIVED` broadcasts sent in that time are not delivered later. The
+  phone's SMS app still stores those messages, so when the gateway starts (after boot and on
+  every start of the service) it sweeps the inbox (`Telephony.Sms.Inbox`, needs `READ_SMS`)
+  for messages received since the last one it forwarded, and queues them as usual. The same
+  sweep covers a crash or a forced stop of the app. Duplicates are avoided by keeping the
+  last forwarded inbox id and the device-side UUID.
+- **Paused gateway.** Pausing sending in the app does not stop forwarding: replies keep
+  arriving while no messages go out. Stopping the gateway ("Stop the gateway and quit")
+  stops both; the sweep catches up when it starts again.
 - Note: Google Play restricts `RECEIVE_SMS` to default SMS apps and a few exceptions. The
   app is installed from its APK, so this does not apply; it matters only if it is ever
   published on Play.
@@ -79,16 +90,28 @@ What they have in common:
 ```
 
 → `{"accepted": ["c1d0…"]}` — ids already known are accepted again (harmless). Up to 50
-messages per call. `hello` and `next` answers carry `"inbound": true|false`, so the server
+messages per call.
+
+`from` is sent exactly as the phone received it. Operators may give it in national form
+(`912345678`), international form (`+351912345678`) or as an alphanumeric name
+(`MyBank`); the server normalises it (§3.3) and keeps the original as well. `hello` and `next` answers carry `"inbound": true|false`, so the server
 can switch forwarding off for a phone.
 
 ### 3.3 Linking a message to a client
 
 When a message arrives from number N on phone P:
 
+0. **Normalise N** to the international form used for sent messages: a leading `00`
+   becomes `+`; a national number gets the country code of the phone's network (as the
+   phone reports it), or else `default_country_code`. Without this a reply in national form
+   would never match the `+351…` the message was sent to. Short and alphanumeric senders are
+   left as they are.
 1. **Opt-out keyword?** (§3.5) Handled first.
 2. **Conversation:** the most recent message **sent to N by phone P** within
-   `inbound_link_days` (default 7) decides the client and the message replied to. A reply
+   `inbound_link_days` (default 7) decides the client and the message replied to. Only
+   messages that really went out count (status `sent`, `delivered` or `undelivered`), not
+   queued, failed or expired ones: the person cannot be answering a message they never got.
+   A reply to a message the **administrator** sent (no client) goes to the unassigned inbox. A reply
    goes back to the number that sent the message, so it normally arrives on the same phone.
    With several phones, one person may have received messages of different clients from
    different SIMs: each SIM's replies link to that SIM's last message, which is what the
@@ -108,13 +131,16 @@ Each client chooses, on its page (new card **Incoming messages**), one or more w
 | Way | How |
 |---|---|
 | **Webhook (JSON)** | `POST {url}` with `{"id","from","to","text","received_at","parts","in_reply_to"}` (`in_reply_to` = the id of the message sent that it answers, as returned when it was queued). Header `X-Smsbridge-Signature: sha256=<HMAC of the body with the client's webhook secret>` and `X-Smsbridge-Timestamp`. |
-| **Kannel style** | `GET` (or `POST`) on a URL with Kannel placeholders: `%p` sender, `%P` receiver (the phone's number, if known), `%a` text, `%t` time, `%I` message id — for applications that already speak Kannel's MO. |
+| **Kannel style** | `GET` (or `POST`) on a URL with Kannel placeholders: `%p` sender, `%P` receiver (the phone's number, if known), `%b` text as received (`%a` is also accepted; it joins the words with single spaces), `%t` time, `%I` message id — for applications that already speak Kannel's MO. |
 | **Pull** | `GET /api/v1/inbound?after=<id>` (HTTP Basic, as the JSON API) returns the next messages in order; `POST /api/v1/inbound/ack` with the ids confirms them. For clients that cannot receive webhooks. |
 | **E-mail** | Forward to an address (needs `mail_from` and PHP mail or SMTP in the configuration). Useful for a person who just wants to read replies. |
 
 - **Retries** (webhook and Kannel style): any answer other than 2xx, or no answer in 10 s,
   is retried by the cron after 1, 5, 15, 60 minutes, then every 6 hours up to 3 days; then
   the message is marked "not delivered to the client" and shown in red in the inbox.
+- The client's own page (§3.7) shows the delivery settings it needs on its side, in the
+  **Gateway settings** card: the pull addresses, the webhook URL the administrator set and
+  whether it is signed. The webhook secret is shown only to the administrator, once.
 - **Reply in the response** (Kannel and Twilio style, optional per client): if the webhook
   answers `200` with `{"reply": "…"}` (or, Kannel style, a non-empty text body), that text
   is queued back to the sender as a normal message of that client, with the usual limits.
@@ -133,6 +159,8 @@ Each client chooses, on its page (new card **Incoming messages**), one or more w
   no client goes to the unassigned inbox for the administrator to decide.
 - The client is told through its delivery way (`"type": "opt_out"` in the webhook) and
   the client page lists opted-out numbers (masked), with a button to remove one.
+- An opt-out is kept while the client exists (it must keep working); deleting the client
+  deletes its list. A number removed by `START` or by hand is deleted, not just marked.
 
 ### 3.6 Automatic reply
 
@@ -141,7 +169,7 @@ contact us at …". Sent **at most once per number per 24 hours**, never to shor
 alphanumeric senders and never in answer to an automatic-looking message, so two
 automated systems cannot loop. It counts against the client's limits like any message.
 
-### 3.7 Admin pages
+### 3.7 Admin pages and the client's page
 
 - **Inbox** (new page, from the dashboard): all incoming messages, newest first, with the
   same filters as the message history (client, phone, status, date, number) and a Refresh
@@ -157,10 +185,24 @@ automated systems cannot loop. It counts against the client's limits like any me
   when the text matches words like "saldo", "credit", "balance", "expira", "expires".
 - **Dashboard:** count of incoming messages today and of messages not delivered to clients.
 
+**Client's own page** (signed in with its username and password, as today):
+
+- **Indicators:** incoming messages next to the sent ones (received today, waiting to be
+  delivered to the application, not delivered).
+- **Incoming** card, with the same filters and Live/Static as the history: the replies
+  linked to this client, newest first, and a link to the conversation with each number
+  (its own messages only). Unassigned and SIM messages are never shown to a client.
+- **Gateway settings:** the receiving part, as in §3.4.
+- **Opt-outs:** the client's list (masked), read-only; removing a number stays with the
+  administrator, so a client cannot undo a person's STOP by itself.
+
 ### 3.8 Privacy and retention
 
 - Incoming text is kept until delivered to the client, then for `inbound_keep_days`
   (default 7, 0 = erase at once), then erased; metadata follows `retention_days`.
+- If delivery gives up (§3.4, after 3 days), the text is kept for `inbound_keep_days` more
+  from that moment, so the administrator can still read it or retry by hand, and then
+  erased like any other.
 - Unassigned messages: `inbound_unassigned_days` (default 7), then deleted entirely —
   they may be personal messages that have nothing to do with any client.
 - SIM messages: the last 20 per phone.
@@ -196,20 +238,26 @@ e-mail, reply-in-response, automatic reply text.
 - Webhook URLs must be `https://` (an `http://` URL is allowed only with a warning) and are
   never called on private addresses unless the configuration allows it (avoids using the
   server to reach internal networks).
+- The same rule applies to the **status callbacks that already exist** (`callback_url`,
+  `dlr-url`, sent by `http_call` in `queue.php`), which today accept any `http(s)` address:
+  phase 1 brings them in line, so both directions follow one rule.
 
 ## 4. Phases
 
-1. **Capture and inbox:** app permission and forwarding, `POST /device/v1/inbound`,
-   `inbound_messages`, linking (§3.3), Inbox and Unassigned pages, SIM messages card,
-   retention.
+1. **Capture and inbox:** app permissions (`RECEIVE_SMS`, `READ_SMS`), forwarding and the
+   inbox sweep after start, `POST /device/v1/inbound`, `inbound_messages`, number
+   normalisation and linking (§3.3), Inbox and Unassigned pages, SIM messages card,
+   retention, private-address rule for the existing status callbacks.
 2. **Delivery to clients:** webhook with signature and retries, pull API, Kannel style;
-   client card; dashboard counters; documentation in `protocol.md` and the integration guide.
+   client card in the admin; **Incoming** card and indicators on the client's own page;
+   dashboard counters; documentation in `protocol.md` and the integration guide.
 3. **Opt-out and automatic reply.**
 4. **Reply in the webhook response; e-mail forwarding.**
 5. **ESP32 firmware** support (when the firmware itself exists).
 
-Each phase adds its checks to `server/tests/run.php` (linking rules, retries and backoff,
-signature, opt-out blocking, retention, flood limit).
+Each phase adds its checks to `server/tests/run.php` (number normalisation, linking rules,
+retries and backoff, signature, opt-out blocking, retention, flood limit, a client never
+seeing another client's or unassigned messages).
 
 ## 5. Open questions
 
@@ -220,3 +268,5 @@ signature, opt-out blocking, retention, flood limit).
    only PHP `mail()`?
 4. Should SIM messages from the operator also be forwarded to a chosen client or address
    (e.g. to warn whoever pays the SIM's credit)?
+5. Dual-SIM phones: forward incoming SMS from the sending SIM only (proposed default), or
+   from both?
