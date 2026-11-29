@@ -1274,7 +1274,7 @@ function page(string $title, string $body): void
         . '.card .muted:last-of-type{margin-bottom:0}'
         . '.card{background:#fff;border:1px solid var(--bd);border-radius:10px;padding:16px;margin:16px 0}.narrow{max-width:360px;margin:15vh auto}'
         . 'table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--bd);vertical-align:middle}'
-        . 'th{white-space:nowrap;color:var(--mut);font-weight:500}.tw{overflow-x:auto;margin-bottom:12px}td.nowrap{white-space:nowrap}'
+        . 'th{white-space:nowrap;color:var(--mut);font-weight:500}table.settings th{width:1%;vertical-align:top;padding-top:9px}table.settings td{padding-top:7px;padding-bottom:7px}table.settings code{overflow-wrap:anywhere}.tw{overflow-x:auto;margin-bottom:12px}td.nowrap{white-space:nowrap}'
         . 'td.errtxt{font-size:12px;color:var(--mut);min-width:14ch;overflow-wrap:anywhere}td.errtxt .hint{color:var(--fg);font-size:13px}td.lim{font-size:13px;color:var(--mut)}'
         . 'td.empty{color:var(--mut);text-align:center;padding:16px}small.sub{display:block;font-size:12px;color:var(--mut)}'
         . 'input,select{box-sizing:border-box;height:36px;font:inherit;padding:7px 10px;border:1px solid var(--bd);border-radius:6px;min-width:0;background:#fff;color:var(--fg)}'
@@ -1450,6 +1450,7 @@ function portal(string $self, array $c, string $sub): void
         . '<small class="livestate" id="livestate" role="status"></small>'
         . '<button type="button" class="livetoggle" id="livetoggle" title="Live: the list updates by itself. Static: it stays as it is.">● Live</button>'
         . '</span></div>' . $filters . '<div data-live="messages">' . $table . '</div></section>'
+        . portal_settings($self, $c)
         . live_js("$self/live" . ($query ? '?' . http_build_query($query) : '')));
 }
 
@@ -1510,4 +1511,33 @@ function portal_history(string $self, array $c): array
             . ($page < $pages ? $link($page + 1, 'Older →') : '<span></span>') . '</nav>';
     }
     return [$filters, $table, $query + ($page > 1 ? ['page' => $page] : [])];
+}
+
+/** What a client needs to set up its application: addresses, username, limits. The password is never shown. */
+function portal_settings(string $self, array $c): string
+{
+    $url = base_url(substr($self, 0, -strlen('/admin')));
+    $cfg = config();
+    $dcc = preg_replace('/\D/', '', (string) $cfg['default_country_code']);
+    $row = fn(string $label, string $value, string $note = '', bool $copy = true) => '<tr><th>' . h($label) . '</th><td>'
+        . ($copy ? '<code>' . h($value) . '</code> <button type="button" class="copy" data-v="' . h($value)
+            . '" onclick="copyText(this.dataset.v,this)">Copy</button>' : $value)
+        . ($note !== '' ? '<small class="sub">' . $note . '</small>' : '') . '</td></tr>';
+    return '<section class="card" id="settings"><h2>Gateway settings</h2>'
+        . '<p class="muted">What your application needs to send SMS through this gateway. The '
+        . '<a href="' . h(substr($self, 0, -strlen('/admin')) . '/docs') . '">integration guide</a> has examples in several languages.</p>'
+        . '<div class="tw"><table class="settings">'
+        . $row('Server address', $url)
+        . $row('Username', $c['username'])
+        . $row('Password', 'the one the administrator gave you', 'not shown here; if it is lost, ask the administrator to reset it', false)
+        . $row('JSON API', $url . '/api/v1/messages', '<code>POST</code> with HTTP Basic authentication; the answer has the message id')
+        . $row('Message status', $url . '/api/v1/messages/{id}', '<code>GET</code>, or give a <code>callback_url</code> when sending')
+        . $row('Kannel interface', $url . '/cgi-bin/sendsms', '<code>username</code>, <code>password</code>, <code>to</code>, '
+            . '<code>text</code> — send them with <code>POST</code>; <code>dlr-url</code> for delivery reports')
+        . $row('Numbers', $dcc !== '' ? "Without + or 00, a number gets +$dcc in front." : 'Use the international format: + and the country code first.', '', false)
+        . $row('Text', 'Up to ' . (int) $cfg['max_text_length'] . ' characters; long texts go as several SMS.', '', false)
+        . $row('Your limits', limits_summary($c, false), 'set by the administrator; messages over a limit wait in the queue', false)
+        . $row('Message lifetime', (int) $c['ttl_seconds'] > 0 ? 'A message not sent within ' . duration((int) $c['ttl_seconds'])
+            . ' expires.' : 'Messages wait until they are sent; they do not expire.', '', false)
+        . '</table></div></section>';
 }

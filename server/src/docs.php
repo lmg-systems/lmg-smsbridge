@@ -13,10 +13,16 @@ function code(string $lang, string $src): string
         . h(trim($src, "\n")) . '</code></pre></div>';
 }
 
-function docs_page(string $base): void
+/** This server's full address, as the browser reached it (e.g. https://example.com/lg-smsbridge). */
+function base_url(string $base): string
 {
     $https = ($_SERVER['HTTPS'] ?? '') !== '' && $_SERVER['HTTPS'] !== 'off';
-    $url = ($https ? 'https' : 'http') . '://' . ($_SERVER['HTTP_HOST'] ?? 'localhost') . $base;
+    return ($https ? 'https' : 'http') . '://' . ($_SERVER['HTTP_HOST'] ?? 'localhost') . $base;
+}
+
+function docs_page(string $base): void
+{
+    $url = base_url($base);
     $cfg = config();
     $fill = fn(string $s) => str_replace('{BASE}', $url, $s);
     $c = fn(string $lang, string $src) => code($lang, $fill($src));

@@ -693,6 +693,9 @@ try {
     $sent = row("SELECT * FROM messages WHERE to_number = '+351910000002'");
     check((int) val('SELECT COUNT(*) FROM clients') === $before && $sent !== null && (int) $sent['client_id'] === (int) $pc['id']
         && $sent['origin'] === 'portal', 'client sends only as itself; admin actions do nothing');
+    [$c, $b] = $client('GET', "$base/admin");
+    check(str_contains($b, 'Gateway settings') && str_contains($b, "$base/api/v1/messages") && str_contains($b, "$base/cgi-bin/sendsms")
+        && str_contains($b, '<code>portalco</code>') && !str_contains($b, 'portal-pw'), 'client page shows its gateway settings, never the password');
     [$c, $b] = $client('GET', "$base/admin/live");
     $j = json_decode($b, true);
     check($c === 200 && str_contains($j['messages'] ?? '', '+351910000002') && !str_contains($j['messages'] ?? '', '+351912345678'),
