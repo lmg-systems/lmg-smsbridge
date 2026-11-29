@@ -15,11 +15,14 @@ file_put_contents($cfgFile, '<?php return ' . var_export([
     'daily_cap' => 3,
     'lease_seconds' => 2,
     'max_attempts' => 2,
+    // The callback sink runs on 127.0.0.1.
+    'allow_private_callbacks' => true,
 ], true) . ';');
 putenv("SMSBRIDGE_CONFIG=$cfgFile");
 
 require dirname(__DIR__) . '/src/bootstrap.php';
 require dirname(__DIR__) . '/src/queue.php';
+require dirname(__DIR__) . '/src/inbound.php';
 ensure_schema();
 
 $port = 18000 + getmypid() % 1000;
@@ -29,7 +32,9 @@ $srv = proc_open([PHP_BINARY, '-S', "127.0.0.1:$port", '-t', $public, "$public/i
     [1 => ['file', "$dir/server.log", 'a'], 2 => ['file', "$dir/server.log", 'a']], $pipes);
 // Callback sink: records every request it gets.
 file_put_contents("$dir/sink.php", '<?php file_put_contents(' . var_export($sink, true)
-    . ', $_SERVER["REQUEST_METHOD"] . " " . $_SERVER["REQUEST_URI"] . " " . file_get_contents("php://input") . "\n", FILE_APPEND);');
+    . ', $_SERVER["REQUEST_METHOD"] . " " . $_SERVER["REQUEST_URI"] . " " . file_get_contents("php://input")
+    . " sig=" . ($_SERVER["HTTP_X_SMSBRIDGE_SIGNATURE"] ?? "") . " ts=" . ($_SERVER["HTTP_X_SMSBRIDGE_TIMESTAMP"] ?? "") . "\n", FILE_APPEND);
+    if (str_starts_with($_SERVER["REQUEST_URI"], "/fail")) { http_response_code(500); }');
 $sinkPort = $port + 1000;
 $sinkSrv = proc_open([PHP_BINARY, '-S', "127.0.0.1:$sinkPort", "$dir/sink.php"],
     [1 => ['file', '/dev/null', 'a'], 2 => ['file', '/dev/null', 'a']], $pipes2);
@@ -718,6 +723,149 @@ try {
     check((int) val('SELECT COUNT(*) FROM clients') === $n + 1 && !val("SELECT COUNT(*) FROM clients WHERE username = 'admin'")
         && val("SELECT COUNT(*) FROM clients WHERE username = 'admin-2'"), 'the username "admin" is reserved for the administrator');
     q("DELETE FROM auth_failures WHERE scope = 'admin'");
+
+    echo "Incoming SMS\n";
+    q('UPDATE devices SET active = 1');
+    [$pIn, $tIn] = $pairPhone('phone-in');
+    q('INSERT INTO clients (name, username, password_hash, created_at) VALUES (?, ?, ?, ?)',
+        ['In App', 'inapp', password_hash('in-pw', PASSWORD_DEFAULT), time()]);
+    $inapp = (int) db()->lastInsertId();
+    $sent = function (string $to, int $client, string $status = 'sent') use ($pIn): string {
+        $uid = enqueue($client, $to, 'hello', '', '', '', 0);
+        q('UPDATE messages SET status = ?, device_id = ?, sent_at = ? WHERE uid = ?', [$status, $pIn, time() - 60, $uid]);
+        return $uid;
+    };
+    $replyTo = $sent('+351916000001', $inapp);
+    $sent('+351916000002', $inapp, 'failed');
+    $sent('+351916000003', 0);
+    $inbound = fn(array $msgs, array $tok) => http('POST', "$base/device/v1/inbound", ['messages' => $msgs], $tok);
+    $one = fn(string $id, string $from, string $text, string $e164 = '') => ['id' => $id, 'from' => $from, 'from_e164' => $e164,
+        'text' => $text, 'received_at' => time(), 'parts' => 1, 'sim' => 1];
+    [$c, , $j] = $inbound([$one('in-1', '916000001', 'OK, thanks', '+351916000001'), $one('in-2', '00351916000009', 'Who is this?'),
+        $one('in-3', 'MEO', 'Saldo baixo: carregue o seu cartao'), $one('in-4', '+351916000002', 'Hm?'),
+        $one('in-5', '+351916000003', 'Test reply'), $one('in-1', '916000001', 'OK, thanks', '+351916000001')], $tIn);
+    $in = fn(string $uid) => row('SELECT * FROM inbound_messages WHERE uid = ?', [$uid]);
+    check($c === 200 && $j['accepted'] === ['in-1', 'in-2', 'in-3', 'in-4', 'in-5', 'in-1'] && $j['inbound'] === true
+        && (int) val('SELECT COUNT(*) FROM inbound_messages') === 5, 'phone forwards incoming SMS; a repeated id is accepted once');
+    check($in('in-1')['kind'] === 'reply' && (int) $in('in-1')['client_id'] === $inapp && $in('in-1')['in_reply_to'] === $replyTo
+        && $in('in-1')['sender'] === '+351916000001' && $in('in-1')['sender_raw'] === '916000001',
+        'a reply links to the client of the last message sent to that number by that phone');
+    check($in('in-2')['kind'] === 'unassigned' && $in('in-2')['sender'] === '+351916000009', 'unknown number → unassigned (00 → +)');
+    check($in('in-3')['kind'] === 'sim' && $in('in-3')['client_id'] === null, 'named sender → SIM message');
+    check($in('in-4')['kind'] === 'unassigned', 'a failed message is not answered: unassigned');
+    check($in('in-5')['kind'] === 'unassigned', 'a reply to a message the administrator sent → unassigned');
+    check($in('in-1')['delivery_status'] === 'none' && $in('in-1')['text'] === 'OK, thanks',
+        'client without a delivery way: kept for its page, text still there');
+    [$c, , $j] = $inbound(array_fill(0, 51, $one('x', '+351916000001', 'x')), $tIn);
+    check($c === 400, 'more than 50 messages in one call → 400');
+    [, , $j] = http('POST', "$base/device/v1/hello", ['name' => 'phone-in'], $tIn);
+    check(($j['inbound'] ?? null) === true, 'hello tells the phone that forwarding is on');
+
+    // Delivery: webhook (signed) and Kannel style, then a failing webhook that is retried.
+    @unlink($sink);
+    q("UPDATE clients SET in_webhook_url = ?, in_webhook_secret = 'shh', in_kannel_url = ? WHERE id = ?",
+        ["http://127.0.0.1:$sinkPort/in", "http://127.0.0.1:$sinkPort/mo?from=%p&text=%b&id=%I", $inapp]);
+    $inbound([$one('in-6', '+351916000001', 'Can I change the time?')], $tIn);
+    run_inbound();   // the server also delivers right after answering the phone
+    $log = is_file($sink) ? file_get_contents($sink) : '';
+    preg_match('#POST /in (\{.*\}) sig=sha256=([0-9a-f]+) ts=(\d+)#', $log, $mm);
+    check(isset($mm[1]) && json_decode($mm[1], true)['text'] === 'Can I change the time?' && json_decode($mm[1], true)['in_reply_to'] === $replyTo
+        && hash_equals(hash_hmac('sha256', $mm[3] . '.' . $mm[1], 'shh'), $mm[2]), 'webhook gets the JSON, signed with the secret and timestamp');
+    check(str_contains($log, 'GET /mo?from=%2B351916000001&text=Can%20I%20change%20the%20time%3F&id=in-6'), 'Kannel-style URL gets %p %b %I');
+    check($in('in-6')['delivery_status'] === 'delivered', 'delivered after both answered 200');
+    q("UPDATE clients SET in_webhook_url = ?, in_kannel_url = '' WHERE id = ?", ["http://127.0.0.1:$sinkPort/fail", $inapp]);
+    $inbound([$one('in-7', '+351916000001', 'Hello?')], $tIn);
+    run_inbound();
+    $m7 = $in('in-7');
+    check($m7['delivery_status'] === 'retrying' && (int) $m7['attempts'] === 1 && (int) $m7['next_attempt_at'] >= time() + 55
+        && str_contains($m7['last_error'], 'HTTP 500'), 'webhook error → retried after 1 minute');
+    q('UPDATE inbound_messages SET created_at = ?, next_attempt_at = 0, attempts = 6 WHERE uid = ?', [time() - 3 * 86400, 'in-7']);
+    run_inbound();
+    check($in('in-7')['delivery_status'] === 'failed', 'after 3 days of failures → not delivered');
+
+    // Pull API.
+    q("UPDATE clients SET in_webhook_url = '', in_pull = 1 WHERE id = ?", [$inapp]);
+    $inbound([$one('in-8', '+351916000001', 'Pulled')], $tIn);
+    $inAuth = ['Authorization: Basic ' . base64_encode('inapp:in-pw')];
+    $seq = (int) $in('in-7')['id'];
+    [$c, , $j] = http('GET', "$base/api/v1/inbound?after=$seq", null, $inAuth);
+    check($c === 200 && count($j['messages']) === 1 && $j['messages'][0]['id'] === 'in-8' && $j['messages'][0]['type'] === 'reply'
+        && $j['next_after'] === (int) $in('in-8')['id'] && $in('in-8')['delivery_status'] === 'waiting', 'pull API lists what came after');
+    [$c, , $j] = http('GET', "$base/api/v1/inbound", null, ['Authorization: Basic ' . base64_encode('myapp:secret-1')]);
+    check($c === 200 && $j['messages'] === [], 'pull API shows only the client\'s own messages');
+    [$c, , $j] = http('POST', "$base/api/v1/inbound/ack", ['ids' => ['in-8', 'in-2']], $inAuth);
+    check($c === 200 && $j['acknowledged'] === 1 && $in('in-8')['delivery_status'] === 'delivered', 'ack marks them delivered');
+
+    // Opt-out and opt-in.
+    $inbound([$one('in-9', '+351916000001', ' Stop! ')], $tIn);
+    check($in('in-9')['kind'] === 'opt_out' && opted_out($inapp, '+351916000001'), 'STOP puts the number on the client\'s opt-out list');
+    [$c, , $j] = http('POST', "$base/api/v1/messages", ['to' => '+351916000001', 'text' => 'x'], $inAuth);
+    check($c === 400 && str_contains($j['error'], 'opted out') && $j['opted_out'] === ['+351916000001'], 'JSON API refuses an opted-out number');
+    [$c, $b] = http('GET', "$base/cgi-bin/sendsms?username=inapp&password=in-pw&to=%2B351916000001&text=x");
+    check($c === 400 && str_contains($b, 'opted out'), 'Kannel interface refuses it too');
+    [$c] = http('POST', "$base/api/v1/messages", ['to' => '+351916000001', 'text' => 'x'], $auth);
+    check($c === 202, 'another client may still write to that number');
+    $inbound([$one('in-10', '+351916000001', 'Parar')], $tIn);
+    $inbound([$one('in-11', '+351916000001', 'start')], $tIn);
+    check($in('in-11')['kind'] === 'opt_in' && !opted_out($inapp, '+351916000001'), 'START removes it');
+
+    // Automatic reply, once a day per number, through the same phone.
+    q("UPDATE clients SET auto_reply = 'We do not read replies here.' WHERE id = ?", [$inapp]);
+    $inbound([$one('in-12', '+351916000001', 'Anyone?'), $one('in-13', '+351916000001', 'Hello??')], $tIn);
+    $autos = q("SELECT * FROM messages WHERE client_id = ? AND origin = 'auto'", [$inapp])->fetchAll();
+    check(count($autos) === 1 && (int) $autos[0]['pin_device_id'] === $pIn && $autos[0]['to_number'] === '+351916000001',
+        'automatic reply: once per number per day, pinned to the phone that received');
+    q("UPDATE clients SET auto_reply = '' WHERE id = ?", [$inapp]);
+
+    // Switched off for this phone; private callback addresses.
+    q('UPDATE devices SET inbound = 0 WHERE id = ?', [$pIn]);
+    [$c, , $j] = $inbound([$one('in-off', '+351916000001', 'x')], $tIn);
+    check($c === 200 && $j['inbound'] === false && $in('in-off') === null, 'forwarding off: accepted but not kept, phone told to stop');
+    q('UPDATE devices SET inbound = 1 WHERE id = ?', [$pIn]);
+    check(url_check('http://127.0.0.1:9/x', false)[0] !== null && url_check('http://10.1.2.3/', false)[0] !== null
+        && url_check('ftp://example.com/', false)[0] === 'invalid URL' && url_check('http://127.0.0.1:9/x', true)[0] === null,
+        'callbacks to private addresses are refused unless allowed');
+
+    // Pages.
+    [$c, $b] = $admin('GET', "$base/admin/inbox");
+    check($c === 200 && str_contains($b, 'Inbox') && str_contains($b, '+35191•••••09') && str_contains($b, 'inbound_assign')
+        && str_contains($b, 'not delivered'), 'admin inbox lists incoming messages, masked, with Assign');
+    [$c, $b] = $admin('GET', "$base/admin/inbox?kind=sim");
+    check(str_contains($b, 'Saldo baixo') && !str_contains($b, 'Who is this'), 'inbox filters by kind');
+    $admin('POST', "$base/admin", ['csrf' => $csrfOf($b), 'action' => 'inbound_assign', 'id' => $in('in-2')['id'], 'client_id' => $inapp]);
+    check($in('in-2')['kind'] === 'reply' && (int) $in('in-2')['client_id'] === $inapp, 'admin assigns an unassigned message');
+    [$c, $b] = $admin('GET', "$base/admin/conversation?client=inapp&number=%2B351916000001");
+    check($c === 200 && str_contains($b, 'bubble out') && str_contains($b, 'Can I change the time?'), 'conversation shows both directions');
+    [$c, $b] = $admin('GET', "$base/admin/phones/phone-in");
+    check(str_contains($b, 'SIM messages') && str_contains($b, '<mark>Saldo</mark>'), 'phone page shows SIM messages, credit words marked');
+    [$c, $b] = $admin('GET', "$base/admin/clients/inapp");
+    check(str_contains($b, 'Incoming messages') && str_contains($b, 'name="in_webhook_url"'), 'client page has the Incoming messages card');
+    $jarI = "$dir/cookies-in.txt";
+    $inPage = function (string $method, string $url, ?array $form = null) use ($jarI): array {
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_COOKIEJAR => $jarI, CURLOPT_COOKIEFILE => $jarI,
+            CURLOPT_CUSTOMREQUEST => $method]);
+        if ($form !== null) {
+            curl_setopt($ch, CURLOPT_POSTFIELDS, http_build_query($form));
+        }
+        $body = (string) curl_exec($ch);
+        $code = curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        curl_close($ch);
+        return [$code, $body];
+    };
+    $inPage('POST', "$base/admin", ['username' => 'inapp', 'password' => 'in-pw']);
+    [$c, $b] = $inPage('GET', "$base/admin");
+    check(str_contains($b, 'Received today') && str_contains($b, 'Can I change the time?') && !str_contains($b, 'Saldo baixo')
+        && !str_contains($b, 'Test reply') && str_contains($b, '/api/v1/inbound'), 'client page shows its incoming messages only, and the pull address');
+    [$c, $b] = $inPage('GET', "$base/admin/conversation?number=%2B351916000001");
+    check($c === 200 && str_contains($b, 'bubble in'), 'client opens its conversation with a number');
+
+    // Retention.
+    q('UPDATE inbound_messages SET finished_at = ? WHERE uid = ?', [time() - 8 * 86400, 'in-6']);
+    q('UPDATE inbound_messages SET created_at = ? WHERE uid = ?', [time() - 8 * 86400, 'in-5']);
+    purge_inbound();
+    check($in('in-6')['text'] === null && $in('in-5') === null && $in('in-3')['text'] !== null,
+        'text erased 7 days after delivery; unassigned deleted after 7 days; SIM messages kept');
 
     $jar2 = "$dir/cookies2.txt";
     $login = function (string $pw) use ($base, $jar2): array {

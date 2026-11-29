@@ -7,8 +7,10 @@ namespace SmsBridge;
 
 require dirname(__DIR__) . '/src/bootstrap.php';
 require dirname(__DIR__) . '/src/queue.php';
+require dirname(__DIR__) . '/src/inbound.php';
 require dirname(__DIR__) . '/src/api.php';
 require dirname(__DIR__) . '/src/admin.php';
+require dirname(__DIR__) . '/src/inbox.php';
 require dirname(__DIR__) . '/src/docs.php';
 
 config();
@@ -55,6 +57,12 @@ try {
         device_hello();
     } elseif ($path === '/device/v1/next' && $method === 'POST') {
         device_next();
+    } elseif ($path === '/device/v1/inbound' && $method === 'POST') {
+        device_inbound();
+    } elseif ($path === '/api/v1/inbound' && $method === 'GET') {
+        api_inbound();
+    } elseif ($path === '/api/v1/inbound/ack' && $method === 'POST') {
+        api_inbound_ack();
     } elseif (preg_match('#^/device/v1/messages/([0-9a-f]{32})/status$#', $path, $m) && $method === 'POST') {
         device_status($m[1]);
     } elseif ($path === '/docs') {
@@ -78,6 +86,7 @@ if (function_exists('fastcgi_finish_request')) {
 try {
     if (str_starts_with($path, '/device/v1/') || str_starts_with($path, '/admin')) {
         run_callbacks(10);
+        run_inbound(10);
     }
 } catch (\Throwable $e) {
     error_log('lg-smsbridge callbacks: ' . $e);

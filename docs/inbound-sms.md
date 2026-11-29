@@ -1,6 +1,20 @@
 # Proposal: receiving SMS (replies and other incoming messages)
 
-Status: **proposal for discussion**, not implemented.
+Status: **phases 1–3 implemented** (server and Android app 1.1.0): capture, inbox, linking, delivery
+by webhook, Kannel-style URL and pull, opt-out and automatic reply, client and admin pages. Phase 4
+(reply in the webhook response, e-mail) and phase 5 (ESP32) are still to do. Decisions taken:
+STOP words in Portuguese and English; text kept 7 days after delivery; dual-SIM phones forward
+only the sending SIM; e-mail by SMTP with `mail()` as fallback and operator messages to one
+optional address (both phase 4).
+
+Differences from the text below, found while building it:
+
+- The phone sends `from_e164`, the number in international form worked out with its network's
+  country (`PhoneNumberUtils`); the server uses it and falls back to `default_country_code`.
+- The webhook signature covers `"<timestamp>.<body>"`, not only the body, so an old request cannot
+  be replayed with a new timestamp.
+- Opt-outs from a client's own page are read-only; the administrator removes numbers.
+- The Inbox masks numbers in lists; the conversation view shows them in full.
 
 ## 1. The problem
 

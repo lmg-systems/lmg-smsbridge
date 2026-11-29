@@ -31,6 +31,10 @@ class Api(server: String, private val token: String = "") {
         post("/device/v1/next", JSONObject().put("app_version", BuildConfig.VERSION_NAME).put("info", info)
             .apply { if (network != null) put("network", network) })
 
+    /** Forwards up to 50 received SMS; the answer lists the ids the server now has ("accepted"). */
+    fun inbound(messages: org.json.JSONArray): JSONObject =
+        post("/device/v1/inbound", JSONObject().put("messages", messages))
+
     fun report(id: String, status: String, error: String): JSONObject =
         post("/device/v1/messages/$id/status", JSONObject().put("status", status).put("error", error))
 

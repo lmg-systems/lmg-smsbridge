@@ -30,6 +30,15 @@ function defaults(): array
         'lockout_failures' => 5,
         'lockout_window' => 900,
         'lockout_seconds' => 900,
+        // Incoming SMS (docs/inbound-sms.md).
+        'inbound_link_days' => 7,        // a reply links to a message sent to that number within this many days
+        'inbound_keep_days' => 7,        // text kept after delivery to the client (0 = erased on delivery)
+        'inbound_unassigned_days' => 7,  // unassigned messages are deleted after this many days
+        'inbound_per_minute' => 120,     // incoming messages accepted per phone per minute
+        'optout_keywords' => ['STOP', 'PARAR', 'SAIR', 'CANCELAR', 'UNSUBSCRIBE'],
+        'optin_keywords' => ['START', 'INICIAR'],
+        // Callbacks and webhooks to private or reserved addresses (127.0.0.1, 10.x, 192.168.x…) are refused unless true.
+        'allow_private_callbacks' => false,
     ];
 }
 
@@ -164,7 +173,33 @@ function migrations(): array
         "ALTER TABLE $t ADD COLUMN window_start VARCHAR(5) NOT NULL DEFAULT ''",
         "ALTER TABLE $t ADD COLUMN window_end VARCHAR(5) NOT NULL DEFAULT ''",
     ];
+    $auto = driver() === 'sqlite' ? 'INTEGER PRIMARY KEY AUTOINCREMENT' : 'INT AUTO_INCREMENT PRIMARY KEY';
     return [
+        10 => [
+            // Incoming SMS: replies linked to a client, unassigned messages, opt-out/opt-in and the SIM's own messages.
+            "CREATE TABLE inbound_messages (id $auto, uid VARCHAR(64) NOT NULL UNIQUE, device_id INT NULL,
+                sim INT NOT NULL DEFAULT 0, sender VARCHAR(64) NOT NULL, sender_raw VARCHAR(64) NOT NULL DEFAULT '',
+                text TEXT NULL, parts INT NOT NULL DEFAULT 1, received_at INT NOT NULL, created_at INT NOT NULL,
+                kind VARCHAR(12) NOT NULL, client_id INT NULL, in_reply_to CHAR(32) NULL,
+                delivery_status VARCHAR(12) NOT NULL DEFAULT 'none', attempts INT NOT NULL DEFAULT 0,
+                next_attempt_at INT NULL, last_error VARCHAR(255) NOT NULL DEFAULT '', finished_at INT NULL)",
+            'CREATE INDEX idx_in_client ON inbound_messages (client_id, id)',
+            'CREATE INDEX idx_in_kind ON inbound_messages (kind, id)',
+            'CREATE INDEX idx_in_sender ON inbound_messages (sender)',
+            'CREATE INDEX idx_in_delivery ON inbound_messages (delivery_status, next_attempt_at)',
+            'CREATE INDEX idx_in_device ON inbound_messages (device_id, created_at)',
+            'CREATE INDEX idx_to_number ON messages (to_number, device_id)',
+            "CREATE TABLE opt_outs (client_id INT NOT NULL, number VARCHAR(20) NOT NULL, created_at INT NOT NULL,
+                source VARCHAR(8) NOT NULL DEFAULT 'keyword', PRIMARY KEY (client_id, number))",
+            // How each client gets its incoming messages.
+            "ALTER TABLE clients ADD COLUMN in_webhook_url VARCHAR(1000) NOT NULL DEFAULT ''",
+            "ALTER TABLE clients ADD COLUMN in_webhook_secret VARCHAR(64) NOT NULL DEFAULT ''",
+            "ALTER TABLE clients ADD COLUMN in_kannel_url VARCHAR(1000) NOT NULL DEFAULT ''",
+            'ALTER TABLE clients ADD COLUMN in_pull INT NOT NULL DEFAULT 0',
+            "ALTER TABLE clients ADD COLUMN auto_reply VARCHAR(500) NOT NULL DEFAULT ''",
+            // Forwarding of incoming SMS, switched per phone on the server.
+            'ALTER TABLE devices ADD COLUMN inbound INT NOT NULL DEFAULT 1',
+        ],
         9 => [
             // Paused in the app: the phone keeps in touch but takes no messages.
             'ALTER TABLE devices ADD COLUMN paused INT NOT NULL DEFAULT 0',

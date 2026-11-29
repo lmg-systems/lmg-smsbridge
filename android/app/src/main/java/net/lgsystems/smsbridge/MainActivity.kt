@@ -81,7 +81,7 @@ class MainActivity : ComponentActivity() {
             if (DeviceInfo.canSendSms(this)) startGateway()
         }
         fun start() {
-            val wanted = mutableListOf(Manifest.permission.SEND_SMS)
+            val wanted = mutableListOf(Manifest.permission.SEND_SMS, Manifest.permission.RECEIVE_SMS, Manifest.permission.READ_SMS)
             if (Build.VERSION.SDK_INT >= 33) wanted.add(Manifest.permission.POST_NOTIFICATIONS)
             val missing = wanted.filter { checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED }
             if (missing.isEmpty()) startGateway() else askPermissions.launch(missing.toTypedArray())
@@ -115,6 +115,16 @@ class MainActivity : ComponentActivity() {
                 },
                 onStartOnBoot = { prefs.startOnBoot = it; bump++ },
                 onCounts = { prefs.countsInNotification = it; GatewayService.wake(); bump++ },
+                onForwardInbound = { on ->
+                    prefs.forwardInbound = on
+                    if (!on) Inbound.clear(this)
+                    ActivityLog.add(this, ActivityLog.Kind.NEUTRAL, if (on) "Incoming SMS forwarding on" else "Incoming SMS forwarding off",
+                        if (on) "replies go to the server" else "received SMS stay only in the phone's SMS app")
+                    if (on && (!Inbound.canReceive(this) || !Inbound.canRead(this))) {
+                        askPermissions.launch(arrayOf(Manifest.permission.RECEIVE_SMS, Manifest.permission.READ_SMS))
+                    }
+                    GatewayService.wake(); bump++
+                },
                 onKeepScreenOn = { prefs.keepScreenOn = it; bump++ },
                 onActivityDays = { prefs.activityDays = it; bump++ },
                 onClearActivity = { ActivityLog.clear(this) },
@@ -203,9 +213,20 @@ class MainActivity : ComponentActivity() {
         return SettingsModel(
             server = prefs.server, phoneName = prefs.deviceName, alias = prefs.alias,
             startOnBoot = prefs.startOnBoot, countsInNotification = prefs.countsInNotification, keepScreenOn = prefs.keepScreenOn,
+            forwardInbound = prefs.forwardInbound,
+            inboundNote = when {
+                !prefs.serverInbound -> "Switched off on the server for this phone"
+                !prefs.forwardInbound -> "Received SMS stay only in the phone's SMS app"
+                !Inbound.canReceive(this) -> "Needs the Receive SMS permission"
+                else -> "${Inbound.forwardedToday(this)} forwarded today" +
+                    Inbound.waiting(this).size.let { if (it > 0) " · $it waiting" else "" }
+            },
             needs = listOf(
                 Need(DeviceInfo.canSendSms(this), "Send SMS", if (DeviceInfo.canSendSms(this)) "Permission granted" else "Without it nothing can be sent",
                     "Allow") { openAppSettings() },
+                Need(Inbound.canReceive(this) && Inbound.canRead(this), "Receive and read SMS",
+                    if (Inbound.canReceive(this) && Inbound.canRead(this)) "Replies are forwarded to the server"
+                    else "Without it replies stay on the phone", "Allow") { openAppSettings() },
                 Need(DeviceInfo.canNotify(this), "Notifications", "Shows that the gateway is running", "Allow") { openAppSettings() },
                 Need(notOptimised, "Not battery optimised",
                     if (notOptimised) "Android will not stop the gateway" else "Android may stop the gateway when the screen is off", "Allow") {

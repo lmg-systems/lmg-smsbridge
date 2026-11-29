@@ -68,6 +68,15 @@ class Prefs(private val context: Context) {
         get() = p.getString("served_clients", "") ?: ""
         set(v) = p.edit().putString("served_clients", v).apply()
 
+    /** Forward the SMS this phone receives to the server (the user's switch). */
+    var forwardInbound: Boolean
+        get() = p.getBoolean("forward_inbound", true)
+        set(v) = p.edit().putBoolean("forward_inbound", v).apply()
+    /** The server keeps what this phone forwards (the administrator's switch, from the last answer). */
+    var serverInbound: Boolean
+        get() = p.getBoolean("server_inbound", true)
+        set(v) = p.edit().putBoolean("server_inbound", v).apply()
+
     val paired get() = server.isNotEmpty() && token.isNotEmpty()
 
     /**

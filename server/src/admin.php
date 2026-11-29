@@ -26,7 +26,7 @@ function when(mixed $t): string
     if ($t === null) {
         return '—';
     }
-    $ago = time() - (int) $t;
+    $ago = max(0, time() - (int) $t);
     if ($ago < 60) {
         return "{$ago} s ago";
     }
@@ -158,11 +158,20 @@ function admin(string $base, string $sub = ''): void
         session_write_close();
         $client = ($_GET['client'] ?? '') !== '' ? row('SELECT * FROM clients WHERE username = ?', [(string) $_GET['client']]) : null;
         $device = ($_GET['phone'] ?? '') !== '' ? row('SELECT * FROM devices WHERE slug = ?', [(string) $_GET['phone']]) : null;
+        if (!empty($_GET['inbox'])) {
+            json_response(200, ['inbox' => inbound_list($self, "$self/inbox", true)[1]]);
+            return;
+        }
         json_response(200, $client ? ['stats' => stats_html($self, $client), 'messages' => client_latest($self, $client)] + client_sums($client)
             : ($device ? ['stats' => stats_html($self, null, $device), 'messages' => device_latest($self, $device)] + device_sums($device)
                 : live_parts($self)));
     } elseif ($parts[0] === 'history' && count($parts) === 1) {
         page('History · LG-smsBridge', history($self, $flash));
+    } elseif ($parts[0] === 'inbox' && count($parts) === 1) {
+        page('Inbox · LG-smsBridge', inbox_page($self, $flash));
+    } elseif ($parts[0] === 'conversation' && count($parts) === 1) {
+        $cc = ($_GET['client'] ?? '') !== '' ? row('SELECT * FROM clients WHERE username = ?', [(string) $_GET['client']]) : null;
+        page('Conversation · LG-smsBridge', conversation_page($self, $flash, $cc, false));
     } elseif ($parts[0] === 'clients' && count($parts) === 2 && ($c = row('SELECT * FROM clients WHERE username = ?', [$key]))) {
         page($c['name'] . ' · LG-smsBridge', client_page($self, $c, $flash));
     } elseif ($parts[0] === 'phones' && count($parts) === 2 && ($d = row('SELECT * FROM devices WHERE slug = ?', [$key]))) {
@@ -350,6 +359,7 @@ function admin_action(string $self, string $action): ?array
             $v['priority'] = ($_POST['priority'] ?? '') === '2' ? 2 : 1;
             $v['backup_delay'] = (int) ($_POST['backup_delay'] ?? 60);
             $v['weight'] = (int) ($_POST['weight'] ?? 1);
+            $v['inbound'] = ($_POST['inbound'] ?? '1') === '1' ? 1 : 0;
             if ($v['backup_delay'] < 0 || $v['backup_delay'] > 86400 || $v['weight'] < 1 || $v['weight'] > 100) {
                 return ['err', 'The backup delay must be 0–86400 seconds and the weight 1–100.'];
             }
@@ -403,6 +413,19 @@ function admin_action(string $self, string $action): ?array
             }
             $v['name'] = mb_substr($name, 0, 100);
             $v['phones_restricted'] = ($_POST['restricted'] ?? '') === '1' ? 1 : 0;
+            // Incoming messages: where they are delivered, and the automatic reply.
+            foreach (['in_webhook_url' => 'Webhook URL', 'in_kannel_url' => 'Kannel-style URL'] as $f => $label) {
+                $url = trim((string) ($_POST[$f] ?? ''));
+                if ($url !== '') {
+                    [$refused] = url_check(preg_replace('/%[A-Za-z%]/', 'x', $url));
+                    if ($refused !== null) {
+                        return ['err', h("$label: $refused.")];
+                    }
+                }
+                $v[$f] = mb_substr($url, 0, 1000);
+            }
+            $v['in_pull'] = ($_POST['in_pull'] ?? '') === '1' ? 1 : 0;
+            $v['auto_reply'] = mb_substr(trim((string) ($_POST['auto_reply'] ?? '')), 0, 500);
             save_row('clients', $id, $v);
             // With "Any phone" the boxes are off and not sent; the links stay, as phones limited to some clients use them.
             if ($v['phones_restricted']) {
@@ -424,6 +447,7 @@ function admin_action(string $self, string $action): ?array
             }
             q('DELETE FROM clients WHERE id = ?', [$id]);
             q('DELETE FROM client_devices WHERE client_id = ?', [$id]);
+            q('DELETE FROM opt_outs WHERE client_id = ?', [$id]);
             return ['ok', 'Client “' . h($c['name']) . '” deleted. Its sent messages stay in the history.', $self];
         case 'distribution':
             set_setting('distribution', ($_POST['mode'] ?? '') === 'balanced' ? 'balanced' : 'first');
@@ -463,6 +487,9 @@ function admin_action(string $self, string $action): ?array
             if ($error !== null) {
                 return ['err', h($error), $here];
             }
+            if (opted_out($clientId, $numbers[0])) {
+                return ['err', h(opt_out_error($numbers)), $here];
+            }
             enqueue($clientId, $numbers[0], (string) $_POST['text'], 'admin', '', '', 0, 'admin', $pin);
             return ['ok', 'Message queued.' . ($warn ?? ''), $here];
         case 'pw_generate':
@@ -485,6 +512,25 @@ function admin_action(string $self, string $action): ?array
                 clear_failures($scope, (string) ($_POST['ip'] ?? ''));
             }
             return ['ok', 'Address unlocked.'];
+        case 'client_secret':
+            $secret = bin2hex(random_bytes(24));
+            q('UPDATE clients SET in_webhook_secret = ? WHERE id = ?', [$secret, $id]);
+            return ['ok', 'Webhook secret: <code id="newsecret">' . h($secret) . '</code> <button type="button" class="copy" '
+                . 'onclick="copyText(document.getElementById(\'newsecret\').textContent,this)">Copy</button> — give it to the application '
+                . 'now, it is not shown again.', ($c = row('SELECT * FROM clients WHERE id = ?', [$id])) ? client_url($self, $c) : null];
+        case 'optout_remove':
+            q('DELETE FROM opt_outs WHERE client_id = ? AND number = ?', [$id, (string) ($_POST['number'] ?? '')]);
+            return ['ok', 'Number removed from the opt-out list.', ($c = row('SELECT * FROM clients WHERE id = ?', [$id])) ? client_url($self, $c) : null];
+        case 'inbound_assign':
+            return assign_inbound($id, (int) ($_POST['client_id'] ?? 0)) ? ['ok', 'Message assigned.'] : ['err', 'Message or client not found.'];
+        case 'inbound_retry':
+            q("UPDATE inbound_messages SET delivery_status = 'pending', attempts = 0, next_attempt_at = ?, finished_at = NULL
+               WHERE id = ? AND delivery_status IN ('failed', 'retrying')", [time(), $id]);
+            run_inbound(5);
+            return null;
+        case 'inbound_delete':
+            q("DELETE FROM inbound_messages WHERE id = ? AND kind IN ('unassigned', 'sim')", [$id]);
+            return null;
         case 'cancel':
             $m = row("SELECT * FROM messages WHERE id = ? AND status IN ('queued', 'leased')", [$id]);
             if ($m !== null) {
@@ -635,7 +681,8 @@ function limit_fields(array $r, string $col, bool $withTtl): string
 function dashboard(string $self, ?array $flash): string
 {
     $html = '<header><h1>' . brand_mark() . 'LG-smsBridge</h1><span class="hlinks"><a href="' . h(substr($self, 0, -strlen('/admin')) . '/docs')
-        . '" target="_blank" rel="noopener">Integration guide</a><a href="' . h("$self/password") . '">Admin password</a>'
+        . '" target="_blank" rel="noopener">Integration guide</a><a href="' . h("$self/inbox") . '">Inbox</a>'
+        . '<a href="' . h("$self/password") . '">Admin password</a>'
         . form($self, 'logout', 'Sign out', [], 'link') . '</span></header>'
         . flash_html($flash);
     $live = live_parts($self);
@@ -684,7 +731,7 @@ function dashboard(string $self, ?array $flash): string
         $html .= '</table></div></section>';
     }
 
-    return $html . latest_card("$self/history", $live['messages']) . live_js("$self/live") . fold_js() . dashboard_js();
+    return $html . latest_card("$self/history", $live['messages']) . inbox_card($self) . live_js("$self/live") . fold_js() . dashboard_js();
 }
 
 /** "Latest messages" card: live or static (the choice is kept in this browser), with a link to the history. */
@@ -835,6 +882,9 @@ function live_parts(string $self): array
         'phones_sum' => $nPhones . ($nPhones === 1 ? ' phone' : ' phones') . ($nPhones ? ' · ' . $nOnline . ' online' : ''),
         'phones' => $phones,
         'messages' => messages_table($self, $rows, false),
+        'inbox_sum' => inbound_counts(),
+        'inbox_latest' => inbound_table($self, q('SELECT i.*, c.username, d.name AS device, d.alias AS device_alias FROM inbound_messages i
+            LEFT JOIN clients c ON c.id = i.client_id LEFT JOIN devices d ON d.id = i.device_id ORDER BY i.id DESC LIMIT 5')->fetchAll(), 'admin'),
     ];
 }
 
@@ -1055,7 +1105,9 @@ function client_page(string $self, array $c, ?array $flash): string
                 . (isset(stranded_clients()[(int) $c['id']]) ? '<br><b class="warn">No active phone can send this client\'s messages now: '
                     . 'they wait in the queue until they expire.</b>' : ''), 'No phone accepts this client.'), $sums['sum_client_phones']],
             ['client.limits', limit_fields($c, 'client_id', true), $sums['sum_client_limits']],
+            client_incoming_card($self, $c),
         ])
+        . client_incoming_forms($self, $c)
         . hidden_form($self, 'client-reset', 'client_reset', (int) $c['id'], 'Reset the password of “' . $c['name'] . '”? '
             . 'The current password stops working at once: the application that uses it needs the new one.', 'Reset password')
         . hidden_form($self, 'client-toggle', 'client_toggle', (int) $c['id'], $c['active'] ? 'Suspend “' . $c['name'] . '”? '
@@ -1102,6 +1154,7 @@ function device_page(string $self, array $d, ?array $flash): string
             . '<small>in balanced distribution, weight 2 sends twice as many SMS as weight 1</small></label></div>'
             . '<p class="muted">Distribution between phones is now <b>' . (distribution_mode() === 'balanced' ? 'balanced' : 'first come')
             . '</b> (changed on the dashboard, under Phones).</p>', $sums['sum_phone_sharing']],
+            device_incoming_card($self, $d),
         ])
         . hidden_form($self, 'device-toggle', 'device_toggle', (int) $d['id'], $d['active'] ? 'Suspend “' . $label . '”? '
             . 'It gets no messages until it is resumed; other phones carry on.' : '', 'Suspend', 'danger')
@@ -1134,6 +1187,7 @@ function messages_table(string $self, array $rows, bool $full, bool $portal = fa
                 . match ($m['origin'] ?? '') {
                     'admin' => '<small class="sub">via admin</small>',
                     'portal' => '<small class="sub">via its page</small>',
+                    'auto' => '<small class="sub">automatic reply</small>',
                     default => '',
                 }) . '</td>')
             . ($full && !$portal ? '<td class="opt">' . h($phone ?? '—') . '</td>' : '')
@@ -1309,6 +1363,13 @@ function page(string $title, string $body): void
         . '.st{padding:2px 8px;border-radius:10px;font-size:12px;background:#eef0f3;white-space:nowrap}.st.delivered,.st.sent{background:#e7f6ec;color:var(--ok)}'
         . '.st.paused{background:#fff1dc;color:#8a4b00}.st.failed,.st.expired,.st.undelivered{background:#fdecea;color:var(--err)}.st.leased{background:#e8eefc;color:var(--ac)}'
         . '.head{display:flex;justify-content:space-between;align-items:baseline}.head h2{margin-bottom:12px}'
+        . 'td.intext{min-width:16ch;overflow-wrap:anywhere}mark{background:#fff1a8;padding:0 2px;border-radius:3px}'
+        . 'label.check{display:flex;flex-direction:row;align-items:center;gap:8px;margin-bottom:4px}label.check input{height:auto}'
+        . 'form.assign{display:inline-flex;gap:6px;align-items:center}form.assign select{height:30px;padding:2px 6px}form.assign button{height:30px;padding:4px 10px}'
+        . 'ul.optouts{margin:0 0 8px;padding-left:18px}ul.optouts li{margin:2px 0}'
+        . '.chat{display:flex;flex-direction:column;gap:8px;margin-bottom:8px}.bubble{max-width:75%;padding:8px 12px;border-radius:12px;border:1px solid var(--bd)}'
+        . '.bubble small{display:block;color:var(--mut);font-size:11px;margin-top:4px}.bubble.out{align-self:flex-end;background:#e7f3ec;border-color:#c9e6d3}'
+        . '.bubble.in{align-self:flex-start;background:#fff}.stats.instats{margin-top:-8px}'
         . '.filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px 12px;align-items:end;margin-bottom:8px}'
         . '.filters label{margin:0;font-size:13px;color:var(--mut)}.filters input,.filters select{width:100%;height:36px}'
         . '.fbtn{display:flex;gap:12px;align-items:center;height:36px}.muted{color:var(--mut);font-size:13px;margin:4px 0 8px}'
@@ -1412,6 +1473,7 @@ function portal(string $self, array $c, string $sub): void
                 return;
             case 'send':
                 [$numbers, $error] = validate_send([(string) ($_POST['to'] ?? '')], (string) ($_POST['text'] ?? ''));
+                $error ??= opted_out((int) $c['id'], $numbers[0]) ? opt_out_error($numbers) : null;
                 if ($error !== null) {
                     $_SESSION['flash'] = ['err', h($error)];
                 } else {
@@ -1428,7 +1490,13 @@ function portal(string $self, array $c, string $sub): void
     if ($parts[0] === 'live' && count($parts) === 1) {
         session_write_close();
         [, $table] = portal_history($self, $c);
-        json_response(200, ['stats' => stats_html($self, $c, null, true), 'messages' => $table]);
+        [, $incoming] = portal_incoming($self, $c);
+        json_response(200, ['stats' => stats_html($self, $c, null, true), 'messages' => $table,
+            'instats' => portal_inbound_stats($self, $c), 'incoming' => $incoming]);
+        return;
+    }
+    if ($parts[0] === 'conversation' && count($parts) === 1) {
+        page('Conversation · LG-smsBridge', conversation_page($self, null, $c, true));
         return;
     }
     if ($sub !== '' && $sub !== '/') {
@@ -1438,11 +1506,13 @@ function portal(string $self, array $c, string $sub): void
     $flash = $_SESSION['flash'] ?? null;
     unset($_SESSION['flash']);
     [$filters, $table, $query] = portal_history($self, $c);
+    [$incomingCard, , $inQuery] = portal_incoming($self, $c);
     $stranded = isset(stranded_clients()[(int) $c['id']]);
     page($c['name'] . ' · LG-smsBridge', '<header><h1>' . brand_mark() . 'LG-smsBridge</h1><span class="hlinks">'
         . '<span class="muted">' . h($c['name']) . '</span>' . form($self, 'logout', 'Sign out', [], 'link') . '</span></header>'
         . flash_html($flash)
         . '<section class="stats" data-live="stats" aria-label="Your messages">' . stats_html($self, $c, null, true) . '</section>'
+        . '<section class="stats instats" data-live="instats" aria-label="Messages you received">' . portal_inbound_stats($self, $c) . '</section>'
         . send_card($self, 'Send an SMS', 'cs', 'send', [], 'smsbridge.portal',
             'Sent as <b>' . h($c['name']) . '</b>: your limits, phones and message lifetime apply.'
             . ($stranded ? '<br><b class="warn">No phone can send your messages now: they wait in the queue until they expire.</b>' : ''), '')
@@ -1450,8 +1520,9 @@ function portal(string $self, array $c, string $sub): void
         . '<small class="livestate" id="livestate" role="status"></small>'
         . '<button type="button" class="livetoggle" id="livetoggle" title="Live: the list updates by itself. Static: it stays as it is.">● Live</button>'
         . '</span></div>' . $filters . '<div data-live="messages">' . $table . '</div></section>'
+        . $incomingCard . portal_optouts($c)
         . portal_settings($self, $c) . fold_js()
-        . live_js("$self/live" . ($query ? '?' . http_build_query($query) : '')));
+        . live_js("$self/live" . (($query + $inQuery) ? '?' . http_build_query($query + $inQuery) : '')));
 }
 
 /** The client's history: [filter form, table with the count and pages, query of the current filters]. */
@@ -1537,6 +1608,12 @@ function portal_settings(string $self, array $c): string
         . $row('Numbers', $dcc !== '' ? "Without + or 00, a number gets +$dcc in front." : 'Use the international format: + and the country code first.', '', false)
         . $row('Text', 'Up to ' . (int) $cfg['max_text_length'] . ' characters; long texts go as several SMS.', '', false)
         . $row('Your limits', limits_summary($c, false), 'set by the administrator; messages over a limit wait in the queue', false)
+        . $row('Incoming: pull', $url . '/api/v1/inbound?after={seq}', '<code>GET</code> with HTTP Basic; then <code>POST</code> the ids to '
+            . '<code>' . h($url) . '/api/v1/inbound/ack</code>' . ((int) $c['in_pull'] ? '' : ' — <b>not switched on for you</b>: ask the administrator'))
+        . $row('Incoming: webhook', $c['in_webhook_url'] !== '' ? h($c['in_webhook_url']) . '<small class="sub">'
+            . ($c['in_webhook_secret'] !== '' ? 'signed: check <code>X-Smsbridge-Signature</code> with the secret the administrator gave you'
+                : 'not signed') . '</small>' : 'none — the administrator sets it', '', false)
+        . ($c['in_kannel_url'] !== '' ? $row('Incoming: Kannel style', h($c['in_kannel_url']), '', false) : '')
         . $row('Message lifetime', (int) $c['ttl_seconds'] > 0 ? 'A message not sent within ' . duration((int) $c['ttl_seconds'])
             . ' expires.' : 'Messages wait until they are sent; they do not expire.', '', false)
         . '</table></div></details></section>';

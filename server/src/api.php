@@ -80,6 +80,12 @@ function validate_send(array $receivers, string $text): array
     return [array_values(array_unique($numbers)), null];
 }
 
+/** The refusal for numbers on the client's opt-out list (nothing of the request is queued). */
+function opt_out_error(array $numbers): string
+{
+    return 'Recipient opted out: ' . implode(', ', $numbers) . ' sent STOP to this client; nothing was queued';
+}
+
 // --- Kannel ------------------------------------------------------------------------------
 
 function kannel_sendsms(): void
@@ -104,6 +110,10 @@ function kannel_sendsms(): void
     $mask = (int) ($p['dlr-mask'] ?? $p['dlr_mask'] ?? 0);
     if ($dlrUrl !== '' && $mask === 0) {
         $mask = 1 | 2 | 16;
+    }
+    if ($stopped = opted_out_numbers((int) $client['id'], $numbers)) {
+        text_response(400, opt_out_error($stopped));
+        return;
     }
     $ids = [];
     foreach ($numbers as $n) {
@@ -133,6 +143,10 @@ function api_send(): void
     $callback = (string) ($b['callback_url'] ?? '');
     if ($callback !== '' && !preg_match('#^https?://#i', $callback)) {
         json_response(400, ['error' => 'Invalid callback_url']);
+        return;
+    }
+    if ($stopped = opted_out_numbers((int) $client['id'], $numbers)) {
+        json_response(400, ['error' => opt_out_error($stopped), 'opted_out' => $stopped]);
         return;
     }
     $out = [];
@@ -250,7 +264,7 @@ function device_hello(): void
     }
     update_device_slug(row('SELECT * FROM devices WHERE id = ?', [$d['id']]));
     json_response(200, ['device_id' => (int) $d['id'], 'name' => $name, 'alias' => $d['alias'], 'server_version' => VERSION,
-        'clients' => served_clients(row('SELECT * FROM devices WHERE id = ?', [$d['id']]))]);
+        'clients' => served_clients(row('SELECT * FROM devices WHERE id = ?', [$d['id']])), 'inbound' => (bool) $d['inbound']]);
 }
 
 /** The active clients whose messages this phone may send (both sides allow it), for the app's settings. */
@@ -298,7 +312,7 @@ function device_next(): void
         $phone["used_$k"] = $used[$f];
     }
     json_response(200, ['message' => $message, 'retry_after' => $retry, 'phone' => $phone, 'server_version' => VERSION,
-        'clients' => served_clients($d)]);
+        'clients' => served_clients($d), 'inbound' => (bool) $d['inbound']]);
 }
 
 function device_status(string $uid): void

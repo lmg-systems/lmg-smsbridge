@@ -4,6 +4,9 @@
     <uses-feature android:name="android.hardware.telephony" android:required="true" />
 
     <uses-permission android:name="android.permission.SEND_SMS" />
+    <!-- Incoming SMS: replies are forwarded to the server; READ_SMS finds those that arrived while the app could not run. -->
+    <uses-permission android:name="android.permission.RECEIVE_SMS" />
+    <uses-permission android:name="android.permission.READ_SMS" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -51,6 +54,15 @@
         <receiver
             android:name=".SmsResultReceiver"
             android:exported="false" />
+
+        <receiver
+            android:name=".InboundReceiver"
+            android:exported="true"
+            android:permission="android.permission.BROADCAST_SMS">
+            <intent-filter>
+                <action android:name="android.provider.Telephony.SMS_RECEIVED" />
+            </intent-filter>
+        </receiver>
 
         <receiver
             android:name=".BootReceiver"

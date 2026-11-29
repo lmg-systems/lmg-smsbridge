@@ -64,6 +64,9 @@ data class SettingsModel(
     val startOnBoot: Boolean,
     val countsInNotification: Boolean,
     val keepScreenOn: Boolean,
+    val forwardInbound: Boolean,
+    /** "3 forwarded today · 1 waiting", or why forwarding does not happen. */
+    val inboundNote: String,
     val needs: List<Need>,
     val activityDays: Int,
     val appVersion: String,
@@ -81,6 +84,7 @@ fun SettingsScreen(
     onUnpair: () -> Unit,
     onStartOnBoot: (Boolean) -> Unit,
     onCounts: (Boolean) -> Unit,
+    onForwardInbound: (Boolean) -> Unit,
     onKeepScreenOn: (Boolean) -> Unit,
     onActivityDays: (Int) -> Unit,
     onClearActivity: () -> Unit,
@@ -153,6 +157,8 @@ fun SettingsScreen(
             SwitchRow("Start with the phone", "Turns the gateway on after a restart", m.startOnBoot, onStartOnBoot)
             Divider()
             SwitchRow("Counts in the notification", "e.g. “Online · 12 sent today”", m.countsInNotification, onCounts)
+            Divider()
+            SwitchRow("Forward incoming SMS", m.inboundNote, m.forwardInbound, onForwardInbound)
             Divider()
             SwitchRow("Keep the screen on while charging", "Only while this app is open; useful on a dedicated phone",
                 m.keepScreenOn, onKeepScreenOn)

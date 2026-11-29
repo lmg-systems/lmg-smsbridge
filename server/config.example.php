@@ -30,5 +30,13 @@ return [
     // 'lockout_window' => 900,
     // 'lockout_seconds' => 900,
     // 'keep_text' => false,
+    // Incoming SMS (replies): see docs/inbound-sms.md.
+    // 'inbound_link_days' => 7,        // a reply links to a message sent to that number within this many days
+    // 'inbound_keep_days' => 7,        // text kept after the client has it (0 = erased at once)
+    // 'inbound_unassigned_days' => 7,  // unassigned messages are deleted after this many days
+    // 'inbound_per_minute' => 120,     // per phone
+    // 'optout_keywords' => ['STOP', 'PARAR', 'SAIR', 'CANCELAR', 'UNSUBSCRIBE'],
+    // 'optin_keywords' => ['START', 'INICIAR'],
+    // 'allow_private_callbacks' => false,  // true only for tests on a local network
     // 'retention_days' => 30,
 ];

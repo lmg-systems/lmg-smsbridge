@@ -417,11 +417,45 @@ function run_callbacks(int $limit = 50): int
     return $done;
 }
 
-/** Returns null on a 2xx answer, else the error. */
-function http_call(string $method, string $url, ?string $body): ?string
+/**
+ * Whether the server may call this address: http(s) only, and — unless allow_private_callbacks — a host
+ * that resolves only to public addresses (so a client cannot make the server reach its internal network).
+ * Returns [null, curl --resolve entry or null] when allowed, or [reason, null].
+ */
+function url_check(string $url, ?bool $allowPrivate = null): array
 {
-    if (!preg_match('#^https?://#i', $url)) {
-        return 'invalid URL';
+    $parts = parse_url($url);
+    if (!$parts || !preg_match('/^https?$/i', $parts['scheme'] ?? '') || ($parts['host'] ?? '') === '') {
+        return ['invalid URL', null];
+    }
+    if ($allowPrivate ?? config()['allow_private_callbacks']) {
+        return [null, null];
+    }
+    $host = trim($parts['host'], '[]');
+    $ips = filter_var($host, FILTER_VALIDATE_IP) ? [$host] : array_merge(
+        array_column(@dns_get_record($host, DNS_A) ?: [], 'ip'), array_column(@dns_get_record($host, DNS_AAAA) ?: [], 'ipv6'));
+    if (!$ips) {
+        $ips = @gethostbynamel($host) ?: [];
+    }
+    if (!$ips) {
+        return ['host not found', null];
+    }
+    foreach ($ips as $ip) {
+        if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
+            return ['private or reserved address not allowed', null];
+        }
+    }
+    // The checked address is the one used, so a second DNS answer cannot point elsewhere.
+    $port = $parts['port'] ?? (strtolower($parts['scheme']) === 'https' ? 443 : 80);
+    return [null, $host . ':' . $port . ':' . (str_contains($ips[0], ':') ? '[' . $ips[0] . ']' : $ips[0])];
+}
+
+/** Returns null on a 2xx answer, else the error. [$answer] gets the response body (first 64 KB). */
+function http_call(string $method, string $url, ?string $body, array $headers = [], ?string &$answer = null): ?string
+{
+    [$refused, $resolve] = url_check($url);
+    if ($refused !== null) {
+        return $refused;
     }
     $ch = curl_init($url);
     $timeout = config()['callback_timeout'];
@@ -433,12 +467,18 @@ function http_call(string $method, string $url, ?string $body): ?string
         CURLOPT_PROTOCOLS => CURLPROTO_HTTP | CURLPROTO_HTTPS,
         CURLOPT_USERAGENT => 'lg-smsbridge/' . VERSION,
     ]);
+    if ($resolve !== null) {
+        curl_setopt($ch, CURLOPT_RESOLVE, [$resolve]);
+    }
     if ($method === 'POST') {
         curl_setopt($ch, CURLOPT_POST, true);
         curl_setopt($ch, CURLOPT_POSTFIELDS, $body ?? '');
-        curl_setopt($ch, CURLOPT_HTTPHEADER, ['Content-Type: application/json']);
+        $headers[] = 'Content-Type: application/json';
     }
-    curl_exec($ch);
+    if ($headers) {
+        curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
+    }
+    $answer = substr((string) curl_exec($ch), 0, 65536);
     $code = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
     $err = curl_error($ch);
     curl_close($ch);

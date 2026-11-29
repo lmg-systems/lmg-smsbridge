@@ -111,8 +111,19 @@ class GatewayService : Service() {
         var failures = 0
         var greeted = false
         var lastProblem: Phase? = null
+        var lastSweep = 0L
         while (running) {
             val api = Api(prefs.server, prefs.token)
+            // Incoming SMS the receiver could not catch (phone locked after a reboot, app stopped): look in the inbox
+            // when the gateway starts and every 30 minutes.
+            if (System.currentTimeMillis() - lastSweep > 30 * 60_000L) {
+                lastSweep = System.currentTimeMillis()
+                if (prefs.forwardInbound && prefs.serverInbound) {
+                    val found = Inbound.sweep(this)
+                    if (found > 0) ActivityLog.add(this, ActivityLog.Kind.INFO, "Found $found SMS in the inbox",
+                        "received while the gateway was not running · waiting to be forwarded")
+                }
+            }
             if (prefs.paused) {
                 // Paused: tell the server (it shows "paused") and keep in touch every minute; take no messages.
                 setPhase(Phase.PAUSED)
@@ -121,6 +132,7 @@ class GatewayService : Service() {
                     keep(api.hello(prefs.deviceName, prefs.deviceKey, paused = true))
                     StatusStore.contact(System.currentTimeMillis() - started)
                     prefs.lastContact = System.currentTimeMillis()
+                    flushInbound(api)   // pausing stops sending, not receiving
                 } catch (e: Exception) {
                     prefs.lastError = getString(R.string.error_network, e.message ?: e.javaClass.simpleName)
                 }
@@ -136,6 +148,7 @@ class GatewayService : Service() {
                     greeted = true
                 }
                 flushReports(api)
+                flushInbound(api)
                 if (!network.hasService) {
                     // No mobile network: a message taken now would only fail. Keep in touch, take none.
                     val started = System.currentTimeMillis()
@@ -160,6 +173,7 @@ class GatewayService : Service() {
                 answer.optJSONObject("phone")?.let { prefs.phoneUsage = it.toString() }
                 answer.optString("server_version").takeIf { it.isNotEmpty() }?.let { prefs.serverVersion = it }
                 answer.optJSONArray("clients")?.let { prefs.servedClients = it.toString() }
+                if (answer.has("inbound")) serverInbound(answer.optBoolean("inbound", true))
                 if (lastProblem == Phase.NO_NETWORK) {
                     ActivityLog.add(this, ActivityLog.Kind.OK, "Mobile network back", listOf(network.operator, network.type).filter { it.isNotEmpty() }.joinToString(" · "))
                 } else if (lastProblem == Phase.SUSPENDED) {
@@ -256,6 +270,7 @@ class GatewayService : Service() {
     /** Keeps what a hello answer says about this phone: alias, server version, clients served. */
     private fun keep(hello: org.json.JSONObject) {
         prefs.alias = hello.optString("alias")
+        if (hello.has("inbound")) serverInbound(hello.optBoolean("inbound", true))
         hello.optString("server_version").takeIf { it.isNotEmpty() }?.let { prefs.serverVersion = it }
         hello.optJSONArray("clients")?.let { prefs.servedClients = it.toString() }
     }
@@ -271,6 +286,38 @@ class GatewayService : Service() {
                 if (left <= 0) break
                 lock.wait(left)
             }
+        }
+    }
+
+    /** The administrator's switch for this phone's incoming SMS, as the server last said. */
+    private fun serverInbound(on: Boolean) {
+        if (on == prefs.serverInbound) return
+        prefs.serverInbound = on
+        if (!on) Inbound.clear(this)
+        ActivityLog.add(this, ActivityLog.Kind.NEUTRAL, if (on) "Incoming SMS forwarding on" else "Incoming SMS forwarding off",
+            "changed on the server")
+    }
+
+    /** Forwards the received SMS that wait, 50 at a time. A refusal (e.g. 429, too many) leaves them for the next round. */
+    private fun flushInbound(api: Api) {
+        if (!prefs.forwardInbound || !prefs.serverInbound) return
+        var batch = Inbound.waiting(this)
+        while (batch.isNotEmpty()) {
+            val chunk = batch.take(50)
+            val answer = try {
+                api.inbound(org.json.JSONArray(chunk))
+            } catch (e: ApiException) {
+                if (e.code == 429) return else throw e
+            }
+            val accepted = answer.optJSONArray("accepted")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
+            Inbound.confirm(this, accepted)
+            if (answer.has("inbound")) serverInbound(answer.optBoolean("inbound", true))
+            if (accepted.isNotEmpty()) {
+                ActivityLog.add(this, ActivityLog.Kind.OK, "Forwarded ${accepted.size} incoming SMS",
+                    if (accepted.size == 1) "to the server" else "to the server, oldest first")
+            }
+            if (accepted.isEmpty() || !prefs.serverInbound) return
+            batch = Inbound.waiting(this)
         }
     }
 

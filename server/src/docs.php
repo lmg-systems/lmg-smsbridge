@@ -33,7 +33,7 @@ function docs_page(string $base): void
         . '<li><a href="#text">Text, accents and long messages</a></li><li><a href="#json">Sending with the JSON API</a></li>'
         . '<li><a href="#kannel">Sending with the Kannel interface</a></li><li><a href="#results">Getting the result</a></li>'
         . '<li><a href="#limits">Limits, waiting and expiry</a></li><li><a href="#errors">Errors and retries</a></li>'
-        . '<li><a href="#statuses">Status reference</a></li></ol></nav>'
+        . '<li><a href="#statuses">Status reference</a></li><li><a href="#inbound">Receiving replies</a></li></ol></nav>'
 
         . '<section class="card" id="overview"><h2>1. How it works</h2>'
         . '<p>Your application hands a message to this server; the server keeps it in a queue; an Android phone '
@@ -298,7 +298,46 @@ TXT)
         . '<tr><td><code>failed</code></td><td>the phone could not send it, or never reported back, or it was cancelled; see <code>error</code></td><td>yes</td></tr>'
         . '<tr><td><code>expired</code></td><td>waited longer than the client\'s message lifetime</td><td>yes</td></tr></table>'
         . '<p class="muted">The text of a message is erased once it reaches a final status; the rest is kept for '
-        . (int) $cfg['retention_days'] . ' days.</p></section>';
+        . (int) $cfg['retention_days'] . ' days.</p></section>'
+
+        . '<section class="card" id="inbound"><h2>10. Receiving replies</h2>'
+        . '<p>People may answer your messages. The phone forwards every SMS it receives; a reply is linked to your '
+        . 'application when it comes from a number your application wrote to, through the same phone, in the last '
+        . (int) $cfg['inbound_link_days'] . ' days. You get it in the ways the administrator set for your client '
+        . '(several may be on), and it is always on your page at <code>' . h($url) . '/admin</code>.</p>'
+        . $c('json', '{"type": "reply", "id": "c1d0…", "seq": 812, "from": "+351912345678", "text": "OK, thanks",
+ "received_at": "2026-11-29T10:15:02+00:00", "parts": 1, "in_reply_to": "9f2c…"}')
+        . '<table><tr><th>Field</th><th></th></tr>'
+        . '<tr><td><code>type</code></td><td><code>reply</code>, <code>opt_out</code> (the person sent STOP) or <code>opt_in</code> (START)</td></tr>'
+        . '<tr><td><code>in_reply_to</code></td><td>the id of your message it answers, as returned when it was queued</td></tr>'
+        . '<tr><td><code>seq</code></td><td>increasing number, for the pull API</td></tr>'
+        . '<tr><td><code>text</code></td><td><code>null</code> once erased (' . (int) $cfg['inbound_keep_days'] . ' days after you have it)</td></tr></table>'
+        . '<h3>Webhook</h3><p>Each item is <code>POST</code>ed as JSON to your URL. Answer any 2xx; otherwise it is retried after '
+        . '1, 5, 15 and 60 minutes, then every 6 hours, for up to 3 days. When the administrator gave you a webhook secret, '
+        . 'check the signature: HMAC-SHA256 of <code>&lt;timestamp&gt;.&lt;body&gt;</code>, with the timestamp from '
+        . '<code>X-Smsbridge-Timestamp</code>, compared with <code>X-Smsbridge-Signature: sha256=…</code>.</p>'
+        . $c('php', '$body = file_get_contents(\'php://input\');
+$ts = $_SERVER[\'HTTP_X_SMSBRIDGE_TIMESTAMP\'] ?? \'\';
+$sig = \'sha256=\' . hash_hmac(\'sha256\', $ts . \'.\' . $body, getenv(\'SMS_WEBHOOK_SECRET\'));
+if (!hash_equals($sig, $_SERVER[\'HTTP_X_SMSBRIDGE_SIGNATURE\'] ?? \'\') || abs(time() - (int) $ts) > 300) {
+    http_response_code(403);
+    exit;
+}
+$msg = json_decode($body, true);   // store it, keyed by $msg[\'id\'] (a retry may send it again)
+http_response_code(204);')
+        . '<h3>Kannel style</h3><p>A <code>GET</code> on your URL with <code>%p</code> sender, <code>%b</code> text, '
+        . '<code>%t</code> time, <code>%T</code> Unix time, <code>%I</code> id, <code>%k</code> first word and <code>%y</code> type, '
+        . 'e.g. <code>https://myapp.example/mo?from=%p&amp;text=%b&amp;id=%I</code>. Same retries.</p>'
+        . '<h3>Pull</h3><p>Ask for what came after the last <code>seq</code> you have, then confirm the ids:</p>'
+        . $c('bash', 'curl -u myapp:PASSWORD "{BASE}/api/v1/inbound?after=0&limit=50"
+# {"messages": [ … ], "next_after": 815}
+curl -u myapp:PASSWORD -H "Content-Type: application/json" -d \'{"ids": ["c1d0…"]}\' \\
+  {BASE}/api/v1/inbound/ack')
+        . '<h3>STOP</h3><p>A person who answers <code>' . h(implode('</code>, <code>', $cfg['optout_keywords'])) . '</code> '
+        . 'gets no more messages from your application: sending to that number is refused with <b>400</b> '
+        . '<code>Recipient opted out</code>, and nothing of that request is queued. <code>'
+        . h(implode('</code> or <code>', $cfg['optin_keywords'])) . '</code> undoes it. You are told with an item of type '
+        . '<code>opt_out</code> / <code>opt_in</code>.</p></section>';
 
     page('Integration guide · LG-smsBridge', $body);
 }

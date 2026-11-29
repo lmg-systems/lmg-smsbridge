@@ -78,6 +78,37 @@ When `callback_url` is given, every status change is `POST`ed there as JSON:
 or `failed` (the phone could not send, or never reported back) or `expired`
 (no phone took it in time).
 
+**Opt-out.** A number that sent `STOP` (or another `optout_keywords` word) to a client is refused for
+that client: `400` `{"error": "Recipient opted out: …", "opted_out": ["+351…"]}` (Kannel: `400` with
+the same text). Nothing of the request is queued. `START` (`optin_keywords`) undoes it.
+
+### Incoming messages (replies)
+
+Replies to a client's messages reach it in the ways the administrator sets on the client's page
+(several may be on). Each item:
+
+```json
+{"type": "reply", "id": "c1d0…", "seq": 812, "from": "+351912345678", "text": "OK, thanks",
+ "received_at": "2026-11-29T10:15:02+00:00", "parts": 1, "in_reply_to": "9f2c…"}
+```
+
+`type` is `reply`, `opt_out` (the person sent STOP) or `opt_in` (START). `in_reply_to` is the id of
+the message it answers, as returned when it was queued. `text` is `null` once erased.
+
+- **Webhook:** `POST` of the item as JSON. Headers `X-Smsbridge-Timestamp` (Unix time) and, when
+  the client has a webhook secret, `X-Smsbridge-Signature: sha256=<hex HMAC-SHA256 of
+  "<timestamp>.<body>" with the secret>`. Answer any 2xx; otherwise it is retried after 1, 5, 15 and
+  60 minutes, then every 6 hours, for up to 3 days.
+- **Kannel style:** `GET` on the client's URL with `%p` sender, `%b` text, `%a` text with single
+  spaces, `%k` first word, `%t` time (`Y-m-d H:i:s`), `%T` Unix time, `%I` id, `%y` type; same retries.
+  With both a webhook and a Kannel URL, a retry calls both again: use `id` to drop duplicates.
+- **Pull:** `GET /api/v1/inbound?after=<seq>&limit=<1–100>` (HTTP Basic) →
+  `{"messages": [...], "next_after": 815}`, oldest first; then `POST /api/v1/inbound/ack`
+  `{"ids": ["c1d0…"]}` → `{"acknowledged": 1}`.
+
+Callbacks, webhooks and Kannel-style URLs are never called on private or reserved addresses
+(127.0.0.1, 10.x, 192.168.x…) unless `allow_private_callbacks` is on.
+
 ## 3. Device interface (the Android app)
 
 Bearer token in `Authorization`. All bodies are JSON.
@@ -94,7 +125,7 @@ uses the Android ID, because Android 10 and later do not let ordinary apps read 
 The Android ID survives reinstalls and updates, and changes only on a factory reset.
 
 **Name.** `POST /device/v1/hello` `{"name": "Office phone", "device_key": "…", "app_version": "0.2.0", "paused": false}`
-→ `{"device_id": 3, "name": "Office phone", "alias": "Desk", "server_version": "1.0.0", "clients": [{"name": "My app", "username": "myapp"}]}`.
+→ `{"device_id": 3, "name": "Office phone", "alias": "Desk", "server_version": "1.0.0", "clients": [{"name": "My app", "username": "myapp"}], "inbound": true}`.
 The app sends it when it starts and when the user changes the phone's name, and also to keep in touch
 while it takes no messages: with no mobile network, or paused by the user (`"paused": true`, every
 minute; the admin page then shows the phone as paused). `paused` is optional: left out, the server
@@ -165,6 +196,26 @@ it fails. A phone that sent but could not report may therefore send a duplicate.
 Repeating a report is harmless. `sent`/`failed` close the lease; `delivered` and
 `undelivered` follow later, when the operator's delivery report reaches the phone.
 
+**Incoming SMS.** `POST /device/v1/inbound`
+
+```json
+{"messages": [{"id": "5b1f…", "from": "912345678", "from_e164": "+351912345678",
+  "text": "OK, thanks", "received_at": 1764410102, "parts": 1, "sim": 1}]}
+```
+
+→ `{"accepted": ["5b1f…"], "inbound": true}`. Up to 50 per call. `id` is made by the phone from
+sender, operator timestamp and text, so a message caught both as it arrived and later in the inbox
+has one id; ids already known are accepted again. `from` is the sender as received; `from_e164` is
+the international form the phone worked out with its network's country (empty when unknown); the
+server uses it, else `default_country_code`. More than `inbound_per_minute` (default 120) per phone
+→ `429` with `retry_after`; the phone keeps the rest. `hello` and `next` answers carry `"inbound"`:
+`false` when the administrator switched forwarding off for the phone (what it forwards is then dropped).
+
+The server links a message from a number to the client of the last message sent to that number by
+that phone in `inbound_link_days` (default 7) and that really went out (`sent`, `delivered`,
+`undelivered`). Otherwise it is **unassigned** (Inbox, deleted after `inbound_unassigned_days`).
+Named and short senders (the operator, banks) are the phone's **SIM messages** (last 20 per phone).
+
 ## 4. Access and lockout
 
 | Who | Credentials |
@@ -192,3 +243,8 @@ the Kannel interface, so that the password does not appear in web server logs.
 The message text is erased as soon as the message reaches a final state (sent,
 failed, expired), unless `keep_text` is on. Message metadata is deleted after
 `retention_days` (default 30).
+
+Incoming text is kept until the client has it (delivered, acknowledged, or at once for clients
+with no delivery way), then for `inbound_keep_days` (default 7, `0` = erased then), also after
+delivery gives up. Unassigned messages are deleted after `inbound_unassigned_days` (default 7).
+Opt-out lists last as long as the client; a number removed from one is deleted.
