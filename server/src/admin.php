@@ -1450,7 +1450,7 @@ function portal(string $self, array $c, string $sub): void
         . '<small class="livestate" id="livestate" role="status"></small>'
         . '<button type="button" class="livetoggle" id="livetoggle" title="Live: the list updates by itself. Static: it stays as it is.">● Live</button>'
         . '</span></div>' . $filters . '<div data-live="messages">' . $table . '</div></section>'
-        . portal_settings($self, $c)
+        . portal_settings($self, $c) . fold_js()
         . live_js("$self/live" . ($query ? '?' . http_build_query($query) : '')));
 }
 
@@ -1523,7 +1523,7 @@ function portal_settings(string $self, array $c): string
         . ($copy ? '<code>' . h($value) . '</code> <button type="button" class="copy" data-v="' . h($value)
             . '" onclick="copyText(this.dataset.v,this)">Copy</button>' : $value)
         . ($note !== '' ? '<small class="sub">' . $note . '</small>' : '') . '</td></tr>';
-    return '<section class="card" id="settings"><h2>Gateway settings</h2>'
+    return '<section class="card" id="settings"><details class="fold" data-fold="portal.settings" open><summary><h2>Gateway settings</h2></summary>'
         . '<p class="muted">What your application needs to send SMS through this gateway. The '
         . '<a href="' . h(substr($self, 0, -strlen('/admin')) . '/docs') . '">integration guide</a> has examples in several languages.</p>'
         . '<div class="tw"><table class="settings">'
@@ -1539,5 +1539,5 @@ function portal_settings(string $self, array $c): string
         . $row('Your limits', limits_summary($c, false), 'set by the administrator; messages over a limit wait in the queue', false)
         . $row('Message lifetime', (int) $c['ttl_seconds'] > 0 ? 'A message not sent within ' . duration((int) $c['ttl_seconds'])
             . ' expires.' : 'Messages wait until they are sent; they do not expire.', '', false)
-        . '</table></div></section>';
+        . '</table></div></details></section>';
 }
