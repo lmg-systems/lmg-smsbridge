@@ -411,7 +411,7 @@ function iso(?int $t): ?string
 // --- Lockout after failed sign-ins ------------------------------------------------------------
 
 /** Kinds of access that are locked separately. */
-const LOCKOUT_SCOPES = ['admin' => 'Admin sign-in', 'client' => 'Client API', 'pair' => 'Phone pairing',
+const LOCKOUT_SCOPES = ['admin' => 'Sign-in page', 'client' => 'Client API', 'pair' => 'Phone pairing',
     'device' => 'Phone token'];
 
 function client_ip(): string

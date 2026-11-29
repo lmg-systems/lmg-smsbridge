@@ -44,6 +44,8 @@ function docs_page(string $base): void
         . '<ul><li>JSON API: HTTP Basic authentication (<code>Authorization: Basic …</code>).</li>'
         . '<li>Kannel interface: <code>username</code> and <code>password</code> parameters — send them with '
         . '<code>POST</code>, so they do not end up in web server logs.</li>'
+        . '<li>Web page: with the same username and password, sign in at <a href="' . h($url) . '/admin">'
+        . h($url) . '/admin</a> to see your indicators and history, and to send an SMS by hand.</li>'
         . '<li>After ' . (int) $cfg['lockout_failures'] . ' failed sign-ins from one address in '
         . duration((int) $cfg['lockout_window']) . ', that address is refused (HTTP 429) for '
         . duration((int) $cfg['lockout_seconds']) . ', even with the right password.</li></ul></section>'

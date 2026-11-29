@@ -53,6 +53,17 @@ function admin(string $base, string $sub = ''): void
         $_SESSION['admin'] = false;
     }
 
+    // A client signed in on this page sees only its own page (indicators, sending, history).
+    if (!empty($_SESSION['client'])) {
+        $c = row('SELECT * FROM clients WHERE id = ? AND active = 1', [(int) $_SESSION['client']]);
+        if ($c !== null && hash_equals((string) ($_SESSION['client_key'] ?? ''), client_key($c))) {
+            portal($self, $c, $sub);
+            return;
+        }
+        // Deleted, suspended or with a new password: signed out.
+        $_SESSION = ['csrf' => $_SESSION['csrf']];
+    }
+
     if (empty($_SESSION['admin'])) {
         if (admin_hash() === '') {
             setup($self);
@@ -65,15 +76,24 @@ function admin(string $base, string $sub = ''): void
             header("Location: $self");
             return;
         }
+        $user = strtolower(trim((string) ($_POST['username'] ?? '')));
         if ($_SERVER['REQUEST_METHOD'] === 'POST' && $locked === 0) {
-            if (password_verify((string) ($_POST['password'] ?? ''), admin_hash())) {
+            $pass = (string) ($_POST['password'] ?? '');
+            // No username: the administrator. A username: that client, to its own page.
+            if ($user === '' && password_verify($pass, admin_hash())) {
                 clear_failures('admin');
                 sign_in($self);
                 return;
             }
+            $c = $user !== '' ? row('SELECT * FROM clients WHERE username = ? AND active = 1', [$user]) : null;
+            if ($c !== null && password_verify($pass, $c['password_hash'])) {
+                clear_failures('admin');
+                client_sign_in($self, $c);
+                return;
+            }
             record_failure('admin');
             sleep(1);
-            $error = 'Wrong password.';
+            $error = $user === '' ? 'Wrong password.' : 'Wrong username or password.';
             $locked = lockout_remaining('admin');
         }
         if ($locked > 0) {
@@ -83,7 +103,9 @@ function admin(string $base, string $sub = ''): void
         }
         page('Sign in · LG-smsBridge', '<form method="post" class="card narrow"><h2 class="signin">' . brand_mark() . 'LG-smsBridge</h2>'
             . ($error ? '<p class="err">' . h($error) . '</p>' : '')
-            . '<label>Password<input type="password" name="password" autofocus required></label>'
+            . '<label>Username<input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" value="'
+            . h($user) . '"><small>clients only — the administrator leaves it empty</small></label>'
+            . '<label>Password<input type="password" name="password" autocomplete="current-password" autofocus required></label>'
             . '<button>Sign in</button></form>');
         return;
     }
@@ -167,6 +189,22 @@ function sign_in(string $self): void
     session_regenerate_id(true);
     $_SESSION['admin'] = true;
     $_SESSION['epoch'] = admin_epoch();
+    $_SESSION['csrf'] = bin2hex(random_bytes(16));
+    header("Location: $self");
+}
+
+/** Changes when the client's password is reset, which signs its open pages out. */
+function client_key(array $c): string
+{
+    return hash('sha256', 'portal|' . $c['password_hash']);
+}
+
+function client_sign_in(string $self, array $c): void
+{
+    session_regenerate_id(true);
+    $_SESSION['admin'] = false;
+    $_SESSION['client'] = (int) $c['id'];
+    $_SESSION['client_key'] = client_key($c);
     $_SESSION['csrf'] = bin2hex(random_bytes(16));
     header("Location: $self");
 }
@@ -687,7 +725,8 @@ function dashboard_js(): string
  * A card to send an SMS from the admin page: number with country and flag, text with the SMS counter.
  * The last number and text are kept in this browser (under $key).
  */
-function send_card(string $self, string $title, string $p, string $action, array $hidden, string $key, string $note): string
+function send_card(string $self, string $title, string $p, string $action, array $hidden, string $key, string $note,
+                   string $text = 'LG-smsBridge test'): string
 {
     $dcc = preg_replace('/\D/', '', (string) config()['default_country_code']);
     $fields = '';
@@ -700,7 +739,7 @@ function send_card(string $self, string $title, string $p, string $action, array
         . '<span class="phonebox"><span class="flag" id="' . $p . 'flag" aria-hidden="true">🌐</span>'
         . '<input class="phone" id="' . $p . 'to" name="to" type="tel" autocomplete="off" placeholder="+' . h($dcc ?: '351') . '…" required '
         . 'aria-describedby="' . $p . 'country"></span>'
-        . '<input class="grow" id="' . $p . 'text" name="text" placeholder="Text" value="LG-smsBridge test" required '
+        . '<input class="grow" id="' . $p . 'text" name="text" placeholder="Text" value="' . h($text) . '" required '
         . 'maxlength="' . (int) config()['max_text_length'] . '"><button class="go">Queue</button></form>'
         . '<div class="testinfo"><span id="' . $p . 'country" class="tocountry" aria-live="polite"></span>'
         . '<div class="smsinfo" tabindex="0" aria-describedby="' . $p . 'tip"><span id="' . $p . 'count"></span>'
@@ -713,7 +752,7 @@ function send_card(string $self, string $title, string $p, string $action, array
  * The counters by status, of all messages, of one client's or of one phone's. Each one opens the
  * history with that status (and client or phone).
  */
-function stats_html(string $self, ?array $client = null, ?array $device = null): string
+function stats_html(string $self, ?array $client = null, ?array $device = null, bool $portal = false): string
 {
     $counts = [];
     [$where, $params, $filter] = $client ? [' WHERE client_id = ?', [$client['id']], ['client' => $client['username']]]
@@ -724,7 +763,8 @@ function stats_html(string $self, ?array $client = null, ?array $device = null):
     $html = '';
     foreach (['queued' => 'Queued', 'leased' => 'On phone', 'sent' => 'Sent', 'delivered' => 'Delivered',
                  'failed' => 'Failed', 'expired' => 'Expired'] as $k => $label) {
-        $url = "$self/history?" . http_build_query(['status' => $k] + $filter);
+        $url = $portal ? "$self?" . http_build_query(['status' => $k]) . '#history'
+            : "$self/history?" . http_build_query(['status' => $k] + $filter);
         $html .= '<a href="' . h($url) . '"><b>' . ($counts[$k] ?? 0) . '</b><span>' . $label . '</span></a>';
     }
     return $html;
@@ -1001,7 +1041,8 @@ function client_page(string $self, array $c, ?array $flash): string
             . ($c['active'] ? 'active' : 'suspended') . '" disabled><button form="client-toggle"'
             . ($c['active'] ? ' class="danger">Suspend' : ' class="go">Resume') . '</button></div></div></div>'
             . '<div class="cardfoot"><p class="muted oneline">The client signs in with its username and password (Kannel '
-            . '<code>username</code>/<code>password</code>, or HTTP Basic on the JSON API).</p>'
+            . '<code>username</code>/<code>password</code>, or HTTP Basic on the JSON API). With them, it can also sign in on '
+            . '<a href="' . h($self) . '">this page</a> to see its indicators and history and send SMS.</p>'
             . '<button form="client-delete" class="danger">Delete client</button></div>', $sums['sum_client_main']],
             ['client.phones', link_fields('Phones', 'Any phone', 'Only these phones', (bool) $c['phones_restricted'], $phones,
                 linked_ids('client_id', (int) $c['id']),
@@ -1070,13 +1111,13 @@ function device_page(string $self, array $d, ?array $flash): string
         . live_js("$self/live?phone=" . rawurlencode($d['slug'])) . fold_js();
 }
 
-function messages_table(string $self, array $rows, bool $full): string
+function messages_table(string $self, array $rows, bool $full, bool $portal = false): string
 {
     $showText = $full && config()['keep_text'];
-    $html = '<div class="tw"><table><tr><th>Created</th><th>To</th><th>Client</th>'
-        . ($full ? '<th class="opt">Phone</th>' : '') . '<th class="opt">Parts</th><th>Status</th><th class="opt">Tries</th>'
+    $html = '<div class="tw"><table><tr><th>Created</th><th>To</th>' . ($portal ? '' : '<th>Client</th>')
+        . ($full && !$portal ? '<th class="opt">Phone</th>' : '') . '<th class="opt">Parts</th><th>Status</th><th class="opt">Tries</th>'
         . ($full ? '<th>Sent</th>' : '') . ($showText ? '<th>Text</th>' : '')
-        . '<th>Error</th><th></th></tr>';
+        . '<th>Error</th>' . ($portal ? '' : '<th></th>') . '</tr>';
     if (!$rows) {
         $html .= '<tr><td colspan="12" class="empty">No messages.</td></tr>';
     }
@@ -1084,19 +1125,23 @@ function messages_table(string $self, array $rows, bool $full): string
         $phone = ($m['device_alias'] ?? '') !== '' ? $m['device_alias'] : ($m['device'] ?? null);
         $html .= '<tr><td class="nowrap" title="' . date('Y-m-d H:i:s', (int) $m['created_at']) . '">'
             . ($full ? fmt_time($m['created_at']) : when($m['created_at'])) . '</td><td class="nowrap">'
-            . h($m['to_number']) . '</td><td>' . ((int) $m['client_id'] === 0 ? 'admin'
+            . h($m['to_number']) . '</td>' . ($portal ? '' : '<td>' . ((int) $m['client_id'] === 0 ? 'admin'
                 : ($m['username'] !== null ? h($m['username']) : '<i class="muted">deleted client</i>')
-                . (($m['origin'] ?? '') === 'admin' ? '<small class="sub">via admin</small>' : '')) . '</td>'
-            . ($full ? '<td class="opt">' . h($phone ?? '—') . '</td>' : '')
+                . match ($m['origin'] ?? '') {
+                    'admin' => '<small class="sub">via admin</small>',
+                    'portal' => '<small class="sub">via its page</small>',
+                    default => '',
+                }) . '</td>')
+            . ($full && !$portal ? '<td class="opt">' . h($phone ?? '—') . '</td>' : '')
             . '<td class="opt">' . (int) $m['parts'] . '</td><td><span class="st ' . h($m['status']) . '">'
             . h(STATUS_LABELS[$m['status']] ?? $m['status']) . '</span></td><td class="opt">' . (int) $m['attempts'] . '</td>'
             . ($full ? '<td class="nowrap">' . fmt_time($m['sent_at'])
                 . ($m['delivered_at'] !== null ? '<small class="sub">delivered ' . date('g:i A', (int) $m['delivered_at']) . '</small>' : '')
                 . '</td>' : '')
             . ($showText ? '<td>' . h($m['text'] ?? '') . '</td>' : '')
-            . '<td class="errtxt">' . error_cell((string) $m['error']) . '</td><td>'
+            . '<td class="errtxt">' . error_cell((string) $m['error']) . '</td>' . ($portal ? '' : '<td>'
             . (in_array($m['status'], ['queued', 'leased'], true) ? form($self, 'cancel', 'Cancel', ['id' => $m['id']], 'link') : '')
-            . '</td></tr>';
+            . '</td>') . '</tr>';
     }
     return $html . '</table></div>';
 }
@@ -1340,4 +1385,125 @@ function page(string $title, string $body): void
         . 'if(f.dataset.confirm&&!f.dataset.confirmed){e.preventDefault();askFirst(f);return}if(e.defaultPrevented)return;'
         . 'setTimeout(function(){Array.prototype.forEach.call(f.elements,function(b){if(b.tagName==="BUTTON")b.disabled=true})},0)});'
         . '</script></body></html>';
+}
+
+/**
+ * A client's own page, after signing in with its username and password: its indicators, sending as
+ * that client and its history, all on one page. Nothing of other clients, the phones or the settings.
+ */
+function portal(string $self, array $c, string $sub): void
+{
+    if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+        if (!hash_equals($_SESSION['csrf'] ?? '', (string) ($_POST['csrf'] ?? ''))) {
+            $_SESSION['flash'] = ['err', 'That page had expired, so nothing was done. Please try again.'];
+            header("Location: $self");
+            return;
+        }
+        $back = (string) ($_POST['back'] ?? '');
+        switch ((string) ($_POST['action'] ?? '')) {
+            case 'logout':
+                $_SESSION = [];
+                session_destroy();
+                header("Location: $self");
+                return;
+            case 'send':
+                [$numbers, $error] = validate_send([(string) ($_POST['to'] ?? '')], (string) ($_POST['text'] ?? ''));
+                if ($error !== null) {
+                    $_SESSION['flash'] = ['err', h($error)];
+                } else {
+                    enqueue((int) $c['id'], $numbers[0], (string) $_POST['text'], '', '', '', 0, 'portal');
+                    $_SESSION['flash'] = ['ok', 'Message queued.'];
+                }
+                break;
+        }
+        header('Location: ' . (str_starts_with($back, $self) ? $back : $self));
+        return;
+    }
+    housekeeping();
+    $parts = explode('/', trim($sub, '/'));
+    if ($parts[0] === 'live' && count($parts) === 1) {
+        session_write_close();
+        [, $table] = portal_history($self, $c);
+        json_response(200, ['stats' => stats_html($self, $c, null, true), 'messages' => $table]);
+        return;
+    }
+    if ($sub !== '' && $sub !== '/') {
+        header("Location: $self");
+        return;
+    }
+    $flash = $_SESSION['flash'] ?? null;
+    unset($_SESSION['flash']);
+    [$filters, $table, $query] = portal_history($self, $c);
+    $stranded = isset(stranded_clients()[(int) $c['id']]);
+    page($c['name'] . ' · LG-smsBridge', '<header><h1>' . brand_mark() . 'LG-smsBridge</h1><span class="hlinks">'
+        . '<span class="muted">' . h($c['name']) . '</span>' . form($self, 'logout', 'Sign out', [], 'link') . '</span></header>'
+        . flash_html($flash)
+        . '<section class="stats" data-live="stats" aria-label="Your messages">' . stats_html($self, $c, null, true) . '</section>'
+        . send_card($self, 'Send an SMS', 'cs', 'send', [], 'smsbridge.portal',
+            'Sent as <b>' . h($c['name']) . '</b>: your limits, phones and message lifetime apply.'
+            . ($stranded ? '<br><b class="warn">No phone can send your messages now: they wait in the queue until they expire.</b>' : ''), '')
+        . '<section class="card" id="history"><div class="head"><h2>History</h2><span class="hlinks">'
+        . '<small class="livestate" id="livestate" role="status"></small>'
+        . '<button type="button" class="livetoggle" id="livetoggle" title="Live: the list updates by itself. Static: it stays as it is.">● Live</button>'
+        . '</span></div>' . $filters . '<div data-live="messages">' . $table . '</div></section>'
+        . live_js("$self/live" . ($query ? '?' . http_build_query($query) : '')));
+}
+
+/** The client's history: [filter form, table with the count and pages, query of the current filters]. */
+function portal_history(string $self, array $c): array
+{
+    $f = [
+        'status' => (string) ($_GET['status'] ?? ''),
+        'to' => trim((string) ($_GET['to'] ?? '')),
+        'from' => (string) ($_GET['from'] ?? ''),
+        'until' => (string) ($_GET['until'] ?? ''),
+    ];
+    $where = ['m.client_id = ?'];
+    $params = [(int) $c['id']];
+    if (isset(STATUS_LABELS[$f['status']])) {
+        $where[] = 'm.status = ?';
+        $params[] = $f['status'];
+    }
+    if ($f['to'] !== '') {
+        $where[] = 'm.to_number LIKE ?';
+        $params[] = '%' . preg_replace('/[^0-9+]/', '', $f['to']) . '%';
+    }
+    if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $f['from'])) {
+        $where[] = 'm.created_at >= ?';
+        $params[] = strtotime($f['from'] . ' 00:00:00');
+    }
+    if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $f['until'])) {
+        $where[] = 'm.created_at < ?';
+        $params[] = strtotime($f['until'] . ' 00:00:00 +1 day');
+    }
+    $sqlWhere = ' WHERE ' . implode(' AND ', $where);
+    $total = (int) val('SELECT COUNT(*) FROM messages m' . $sqlWhere, $params);
+    $per = 50;
+    $pages = max(1, (int) ceil($total / $per));
+    $page = min(max(1, (int) ($_GET['page'] ?? 1)), $pages);
+    $rows = q('SELECT m.* FROM messages m' . $sqlWhere . ' ORDER BY m.id DESC LIMIT ' . $per
+        . ' OFFSET ' . (($page - 1) * $per), $params)->fetchAll();
+
+    $query = array_filter($f, fn($v) => $v !== '');
+    $status = '<option value="">All statuses</option>';
+    foreach (STATUS_LABELS as $k => $label) {
+        $status .= '<option value="' . h($k) . '"' . ($k === $f['status'] ? ' selected' : '') . '>' . h($label) . '</option>';
+    }
+    $filters = '<form method="get" action="' . h($self) . '#history" class="filters">'
+        . '<label>Status<select name="status">' . $status . '</select></label>'
+        . '<label>Number<input name="to" value="' . h($f['to']) . '" placeholder="+1…"></label>'
+        . '<label>From<input type="date" name="from" value="' . h($f['from']) . '"></label>'
+        . '<label>Until<input type="date" name="until" value="' . h($f['until']) . '"></label>'
+        . '<div class="fbtn"><button>Filter</button><a href="' . h($self) . '#history">Clear</a></div></form>';
+    $table = '<p class="muted">' . $total . ' message' . ($total === 1 ? '' : 's')
+        . ($total > $per ? " · page $page of $pages" : '')
+        . (config()['keep_text'] ? '' : ' · message text is not stored') . ' · kept for '
+        . (int) config()['retention_days'] . ' days</p>' . messages_table($self, $rows, true, true);
+    if ($pages > 1) {
+        $link = fn(int $p, string $label) => '<a href="' . h($self . '?' . http_build_query($query + ['page' => $p])) . '#history">'
+            . $label . '</a>';
+        $table .= '<nav class="pager">' . ($page > 1 ? $link($page - 1, '← Newer') : '<span></span>')
+            . ($page < $pages ? $link($page + 1, 'Older →') : '<span></span>') . '</nav>';
+    }
+    return [$filters, $table, $query + ($page > 1 ? ['page' => $page] : [])];
 }

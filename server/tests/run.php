@@ -654,6 +654,55 @@ try {
     [$c] = http('GET', "$base/cgi-bin/sendsms?username=myapp&password=secret-1&to=%2B351912345678&text=x");
     check($c === 202, 'Unlock in the dashboard lets the client in again');
 
+    echo "Client page\n";
+    q('INSERT INTO clients (name, username, password_hash, created_at) VALUES (?, ?, ?, ?)',
+        ['Portal Co', 'portalco', password_hash('portal-pw', PASSWORD_DEFAULT), time()]);
+    $pc = row("SELECT * FROM clients WHERE username = 'portalco'");
+    enqueue((int) $pc['id'], '+351910000001', 'mine', '', '', '', 0);
+    $jarC = "$dir/cookies-client.txt";
+    $client = function (string $method, string $url, ?array $form = null) use ($jarC): array {
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_COOKIEJAR => $jarC, CURLOPT_COOKIEFILE => $jarC,
+            CURLOPT_CUSTOMREQUEST => $method]);
+        if ($form !== null) {
+            curl_setopt($ch, CURLOPT_POSTFIELDS, http_build_query($form));
+        }
+        $body = (string) curl_exec($ch);
+        $code = curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        curl_close($ch);
+        return [$code, $body];
+    };
+    [$c, $b] = $client('POST', "$base/admin", ['username' => 'portalco', 'password' => 'wrong']);
+    check($c === 200 && str_contains($b, 'Wrong username or password'), 'client: wrong password stays on sign-in');
+    [$c] = $client('POST', "$base/admin", ['username' => 'PortalCo ', 'password' => 'portal-pw']);
+    check($c === 302, 'client signs in with its username and password');
+    [$c, $b] = $client('GET', "$base/admin");
+    check($c === 200 && str_contains($b, 'Portal Co') && str_contains($b, '+351910000001') && !str_contains($b, '+351912345678')
+        && !str_contains($b, 'Pair a phone') && !str_contains($b, '>Client<'), 'client sees only its own messages, no admin parts');
+    [$c] = $client('GET', "$base/admin/history");
+    [$c2, $b2] = $client('GET', "$base/admin/clients/myapp");
+    check($c === 302 && $c2 === 302 && !str_contains($b2, 'MyApp'), 'client cannot open admin pages');
+    $csrfC = $csrfOf($b);
+    $before = (int) val('SELECT COUNT(*) FROM clients');
+    $client('POST', "$base/admin", ['csrf' => $csrfC, 'action' => 'client_add', 'name' => 'Evil', 'username' => 'evil']);
+    $client('POST', "$base/admin", ['csrf' => $csrfC, 'action' => 'send', 'to' => '+351910000002', 'text' => 'from page', 'id' => 1]);
+    $sent = row("SELECT * FROM messages WHERE to_number = '+351910000002'");
+    check((int) val('SELECT COUNT(*) FROM clients') === $before && $sent !== null && (int) $sent['client_id'] === (int) $pc['id']
+        && $sent['origin'] === 'portal', 'client sends only as itself; admin actions do nothing');
+    [$c, $b] = $client('GET', "$base/admin/live");
+    $j = json_decode($b, true);
+    check($c === 200 && str_contains($j['messages'] ?? '', '+351910000002') && !str_contains($j['messages'] ?? '', '+351912345678'),
+        'client live update has only its messages');
+    [$c, $b] = $client('GET', "$base/admin?status=queued&to=0002");
+    check(str_contains($b, '+351910000002') && !str_contains($b, '+351910000001'), 'client filters its history');
+    q('UPDATE clients SET password_hash = ? WHERE id = ?', [password_hash('new-pw', PASSWORD_DEFAULT), $pc['id']]);
+    [$c, $b] = $client('GET', "$base/admin");
+    check(str_contains($b, 'type="password"') && !str_contains($b, '+351910000001'), 'a password reset signs the client out');
+    q('UPDATE clients SET active = 0 WHERE id = ?', [$pc['id']]);
+    [$c, $b] = $client('POST', "$base/admin", ['username' => 'portalco', 'password' => 'new-pw']);
+    check($c === 200 && str_contains($b, 'Wrong username or password'), 'a suspended client cannot sign in');
+    q("DELETE FROM auth_failures WHERE scope = 'admin'");
+
     $jar2 = "$dir/cookies2.txt";
     $login = function (string $pw) use ($base, $jar2): array {
         $ch = curl_init("$base/admin");
