@@ -240,11 +240,22 @@ the Kannel interface, so that the password does not appear in web server logs.
 
 ## 5. Privacy
 
-The message text is erased as soon as the message reaches a final state (sent,
-failed, expired), unless `keep_text` is on. Message metadata is deleted after
-`retention_days` (default 30).
+Message text, sent and received, is stored **encrypted** (libsodium secretbox, stored as
+`enc1:` + base64 of nonce and ciphertext). The key is not in the database: it is `text_key` in
+the configuration, or else a key file the server creates once (`var/text.key`, chmod 600;
+`text_key_file` to put it elsewhere). A copy of the database alone shows no text; losing the
+key file makes the stored text unreadable.
 
-Incoming text is kept until the client has it (delivered, acknowledged, or at once for clients
-with no delivery way), then for `inbound_keep_days` (default 7, `0` = erased then), also after
-delivery gives up. Unassigned messages are deleted after `inbound_unassigned_days` (default 7).
+Each client chooses on its own page how many days its text is kept (`text_days` on the client,
+no upper limit; new clients start with `text_days` from the configuration, default 90; empty on
+the page = for ever, stored as `-1`; `0` = erased as soon as a message is final). Messages sent
+from the admin page use the configuration's value. `keep_text` = true keeps all text until the
+row is deleted. Rows are deleted after `retention_days` (default 90), but never before their
+text: a client that keeps text for ever keeps its rows for ever.
+
+**Conversations.** The admin and the client can write from a conversation. The message is the
+client's (or the admin's, in a conversation without client), with its limits and opt-out, and is
+sent through the phone the person last wrote to (`pin_device_id`), so it comes from the number
+they know; any phone when that one is suspended or unknown. Unassigned incoming messages are deleted after `inbound_unassigned_days`
+(default 7).
 Opt-out lists last as long as the client; a number removed from one is deleted.

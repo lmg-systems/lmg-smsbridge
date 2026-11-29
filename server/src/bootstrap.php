@@ -22,8 +22,16 @@ function defaults(): array
         'max_text_length' => 1000,
         // Country code for numbers sent without + or 00 (e.g. '351'); '' = such numbers are international.
         'default_country_code' => '',
-        'keep_text' => false,          // keep the text after the final state
-        'retention_days' => 30,        // then the message row is deleted
+        // Message text (sent and received) is stored encrypted and kept for each client's chosen number of
+        // days (text_days on the client, set on its own page: 0 = erased once final, -1 = kept for ever).
+        // This value is the one new clients start with, and the one for messages sent from the admin page.
+        'text_days' => 90,
+        'keep_text' => false,          // true = keep the text until the row is deleted, whatever the client chose
+        // Encryption key for the text: base64 of 32 bytes here, or else a key file the server creates
+        // (default: var/text.key beside the database folder, chmod 600). Never in the database.
+        'text_key' => '',
+        'text_key_file' => '',
+        'retention_days' => 90,        // then the message row is deleted (never before its text)
         'callback_timeout' => 5,
         // Failed sign-ins: this many failures from one IP within lockout_window seconds
         // lock that IP out of that kind of access for lockout_seconds (0 failures = off).
@@ -32,7 +40,6 @@ function defaults(): array
         'lockout_seconds' => 900,
         // Incoming SMS (docs/inbound-sms.md).
         'inbound_link_days' => 7,        // a reply links to a message sent to that number within this many days
-        'inbound_keep_days' => 7,        // text kept after delivery to the client (0 = erased on delivery)
         'inbound_unassigned_days' => 7,  // unassigned messages are deleted after this many days
         'inbound_per_minute' => 120,     // incoming messages accepted per phone per minute
         'optout_keywords' => ['STOP', 'PARAR', 'SAIR', 'CANCELAR', 'UNSUBSCRIBE'],
@@ -175,6 +182,10 @@ function migrations(): array
     ];
     $auto = driver() === 'sqlite' ? 'INTEGER PRIMARY KEY AUTOINCREMENT' : 'INT AUTO_INCREMENT PRIMARY KEY';
     return [
+        11 => [
+            // Days the text of this client's messages (sent and received) is kept, chosen on its own page.
+            'ALTER TABLE clients ADD COLUMN text_days INT NOT NULL DEFAULT ' . (int) $cfg['text_days'],
+        ],
         10 => [
             // Incoming SMS: replies linked to a client, unassigned messages, opt-out/opt-in and the SIM's own messages.
             "CREATE TABLE inbound_messages (id $auto, uid VARCHAR(64) NOT NULL UNIQUE, device_id INT NULL,
@@ -256,6 +267,97 @@ function migrations(): array
             ]
         ),
     ];
+}
+
+// --- Message text, encrypted at rest ----------------------------------------------------------
+
+/** The 32-byte key: from the configuration, else from the key file, created the first time. */
+function text_key(): string
+{
+    static $key = null;
+    if ($key !== null) {
+        return $key;
+    }
+    $cfg = config();
+    if ($cfg['text_key'] !== '') {
+        $key = (string) base64_decode((string) $cfg['text_key'], true);
+        if (strlen($key) !== 32) {
+            throw new \RuntimeException('text_key must be base64 of 32 bytes');
+        }
+        return $key;
+    }
+    $file = $cfg['text_key_file'] !== '' ? (string) $cfg['text_key_file'] : dirname(__DIR__) . '/var/text.key';
+    if (!is_file($file)) {
+        if (!is_dir(dirname($file))) {
+            mkdir(dirname($file), 0700, true);
+        }
+        // 'x': only one request creates it; another one that loses the race reads the winner's key.
+        if ($h = @fopen($file, 'x')) {
+            fwrite($h, base64_encode(random_bytes(32)) . "\n");
+            fclose($h);
+            chmod($file, 0600);
+        }
+    }
+    $key = (string) base64_decode(trim((string) file_get_contents($file)), true);
+    if (strlen($key) !== 32) {
+        throw new \RuntimeException('invalid key file ' . basename($file));
+    }
+    return $key;
+}
+
+/** Encrypts a text for the database ("enc1:" + base64 of nonce and ciphertext). */
+function seal(?string $text): ?string
+{
+    if ($text === null) {
+        return null;
+    }
+    $nonce = random_bytes(SODIUM_CRYPTO_SECRETBOX_NONCEBYTES);
+    return 'enc1:' . base64_encode($nonce . sodium_crypto_secretbox($text, $nonce, text_key()));
+}
+
+/** The plain text of a stored one (older rows may be plain). Null when erased or unreadable. */
+function unseal(?string $stored): ?string
+{
+    if ($stored === null || !str_starts_with($stored, 'enc1:')) {
+        return $stored;
+    }
+    $raw = base64_decode(substr($stored, 5), true);
+    if ($raw === false || strlen($raw) <= SODIUM_CRYPTO_SECRETBOX_NONCEBYTES) {
+        return null;
+    }
+    $plain = sodium_crypto_secretbox_open(substr($raw, SODIUM_CRYPTO_SECRETBOX_NONCEBYTES),
+        substr($raw, 0, SODIUM_CRYPTO_SECRETBOX_NONCEBYTES), text_key());
+    return $plain === false ? null : $plain;
+}
+
+/**
+ * Days the text of a client's messages is kept: 0 = erased once final, -1 = for ever
+ * (client 0 = sent from the admin page: the server's default).
+ */
+function text_days(int $clientId): int
+{
+    $d = $clientId > 0 ? val('SELECT text_days FROM clients WHERE id = ?', [$clientId]) : null;
+    return max(-1, (int) ($d ?? config()['text_days']));
+}
+
+/** A posted number of days: empty = for ever (-1), else 0 to 36500. */
+function posted_text_days(mixed $raw): int
+{
+    $raw = trim((string) $raw);
+    return $raw === '' ? -1 : max(0, min(36500, (int) $raw));
+}
+
+/** "for ever", "erased once final", "90 days". */
+function text_days_label(int $days): string
+{
+    return $days < 0 ? 'kept for ever' : ($days === 0 ? 'erased once final' : "kept $days day" . ($days === 1 ? '' : 's'));
+}
+
+/** Seconds before which a client's message rows may be deleted, or null when they are kept for ever. */
+function row_cutoff(int $clientId, int $now): ?int
+{
+    $days = text_days($clientId);
+    return $days < 0 ? null : $now - max((int) config()['retention_days'], $days) * 86400;
 }
 
 function random_id(): string

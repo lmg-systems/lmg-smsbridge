@@ -17,6 +17,7 @@ file_put_contents($cfgFile, '<?php return ' . var_export([
     'max_attempts' => 2,
     // The callback sink runs on 127.0.0.1.
     'allow_private_callbacks' => true,
+    'text_key_file' => "$dir/text.key",
 ], true) . ';');
 putenv("SMSBRIDGE_CONFIG=$cfgFile");
 
@@ -138,7 +139,10 @@ try {
     check($c === 200, 'report sent');
     [$c] = http('POST', "$base/device/v1/messages/$kid/status", ['status' => 'sent'], $tok);
     check($c === 200, 'repeated report is harmless');
-    check(val('SELECT text FROM messages WHERE uid = ?', [$kid]) === null, 'text erased after sending');
+    $stored = (string) val('SELECT text FROM messages WHERE uid = ?', [$kid]);
+    check(str_starts_with($stored, 'enc1:') && !str_contains($stored, '123456') && unseal($stored) === 'Código: 123456',
+        'text kept after sending, encrypted in the database');
+    check(is_file("$dir/text.key") && (fileperms("$dir/text.key") & 0777) === 0600, 'the key is in its own file, readable only by the server'); 
     [$c] = http('POST', "$base/device/v1/messages/$kid/status", ['status' => 'delivered'], $tok);
     check($c === 200 && val('SELECT status FROM messages WHERE uid = ?', [$kid]) === 'delivered', 'report delivered');
     [$c] = http('POST', "$base/device/v1/messages/$kid/status", ['status' => 'failed'], $tok);
@@ -754,7 +758,8 @@ try {
     check($in('in-3')['kind'] === 'sim' && $in('in-3')['client_id'] === null, 'named sender → SIM message');
     check($in('in-4')['kind'] === 'unassigned', 'a failed message is not answered: unassigned');
     check($in('in-5')['kind'] === 'unassigned', 'a reply to a message the administrator sent → unassigned');
-    check($in('in-1')['delivery_status'] === 'none' && $in('in-1')['text'] === 'OK, thanks',
+    check($in('in-1')['delivery_status'] === 'none' && unseal($in('in-1')['text']) === 'OK, thanks'
+        && str_starts_with($in('in-1')['text'], 'enc1:'),
         'client without a delivery way: kept for its page, text still there');
     [$c, , $j] = $inbound(array_fill(0, 51, $one('x', '+351916000001', 'x')), $tIn);
     check($c === 400, 'more than 50 messages in one call → 400');
@@ -859,13 +864,48 @@ try {
         && !str_contains($b, 'Test reply') && str_contains($b, '/api/v1/inbound'), 'client page shows its incoming messages only, and the pull address');
     [$c, $b] = $inPage('GET', "$base/admin/conversation?number=%2B351916000001");
     check($c === 200 && str_contains($b, 'bubble in'), 'client opens its conversation with a number');
+    $inPage('POST', "$base/admin", ['csrf' => $csrfOf($b), 'action' => 'send', 'to' => '+351916000001', 'text' => 'Yes, 11:00 is fine.',
+        'pin' => $pIn, 'back' => '/admin/conversation?number=%2B351916000001']);
+    $r = row("SELECT * FROM messages WHERE client_id = ? AND origin = 'portal' ORDER BY id DESC LIMIT 1", [$inapp]);
+    check($r !== null && unseal($r['text']) === 'Yes, 11:00 is fine.' && (int) $r['pin_device_id'] === $pIn,
+        'client replies in the conversation, through the phone the person writes to');
+    [$c, $b] = $admin('GET', "$base/admin/conversation?client=inapp&number=%2B351916000001");
+    check(str_contains($b, 'name="pin" value="' . $pIn . '"') && str_contains($b, 'client_send'), 'admin conversation has a reply box for that client and phone');
+    $admin('POST', "$base/admin", ['csrf' => $csrfOf($b), 'action' => 'client_send', 'id' => $inapp, 'to' => '+351916000001',
+        'text' => 'From the admin', 'pin' => $pIn, 'back' => '/admin/conversation?client=inapp&number=%2B351916000001']);
+    $r = row("SELECT * FROM messages WHERE client_id = ? AND origin = 'admin' ORDER BY id DESC LIMIT 1", [$inapp]);
+    check($r !== null && (int) $r['pin_device_id'] === $pIn, 'admin replies as the client, through the same phone');
 
     // Retention.
-    q('UPDATE inbound_messages SET finished_at = ? WHERE uid = ?', [time() - 8 * 86400, 'in-6']);
+    q('UPDATE clients SET text_days = 7 WHERE id = ?', [$inapp]);
+    q('UPDATE inbound_messages SET received_at = ? WHERE uid = ?', [time() - 8 * 86400, 'in-6']);
     q('UPDATE inbound_messages SET created_at = ? WHERE uid = ?', [time() - 8 * 86400, 'in-5']);
     purge_inbound();
-    check($in('in-6')['text'] === null && $in('in-5') === null && $in('in-3')['text'] !== null,
-        'text erased 7 days after delivery; unassigned deleted after 7 days; SIM messages kept');
+    check($in('in-6')['text'] === null && $in('in-8')['text'] !== null && $in('in-5') === null && $in('in-3')['text'] !== null,
+        'text erased after the client\'s days; unassigned deleted after 7 days; SIM messages kept');
+    $old = enqueue($inapp, '+351916000001', 'old text', '', '', '', 0);
+    q("UPDATE messages SET status = 'delivered', created_at = ? WHERE uid = ?", [time() - 8 * 86400, $old]);
+    purge();
+    check(val('SELECT text FROM messages WHERE uid = ?', [$old]) === null && val('SELECT id FROM messages WHERE uid = ?', [$old]) !== null,
+        'sent text erased after the client\'s days; the message itself stays');
+    q('UPDATE clients SET text_days = 0 WHERE id = ?', [$inapp]);
+    $zero = enqueue($inapp, '+351916000001', 'gone', '', '', '', 0);
+    set_status(row('SELECT * FROM messages WHERE uid = ?', [$zero]), 'failed', 'test');
+    check(val('SELECT text FROM messages WHERE uid = ?', [$zero]) === null, 'a client with 0 days: text erased once final');
+
+    // The client chooses the days on its own page.
+    [$c, $b] = $inPage('GET', "$base/admin");
+    $inPage('POST', "$base/admin", ['csrf' => $csrfOf($b), 'action' => 'text_days', 'days' => 500]);
+    check((int) val('SELECT text_days FROM clients WHERE id = ?', [$inapp]) === 500, 'client sets its text days on its page (no upper limit)');
+    [$c, $b] = $inPage('GET', "$base/admin");
+    $inPage('POST', "$base/admin", ['csrf' => $csrfOf($b), 'action' => 'text_days', 'days' => '']);
+    [$c, $b] = $inPage('GET', "$base/admin");
+    check((int) val('SELECT text_days FROM clients WHERE id = ?', [$inapp]) === -1 && str_contains($b, 'kept for ever'),
+        'empty = text kept for ever');
+    $forever = enqueue($inapp, '+351916000001', 'keep me', '', '', '', 0);
+    q("UPDATE messages SET status = 'delivered', created_at = ? WHERE uid = ?", [time() - 400 * 86400, $forever]);
+    purge();
+    check(unseal(val('SELECT text FROM messages WHERE uid = ?', [$forever])) === 'keep me', 'kept for ever: neither text nor row is deleted');
 
     $jar2 = "$dir/cookies2.txt";
     $login = function (string $pw) use ($base, $jar2): array {

@@ -212,6 +212,9 @@ automated systems cannot loop. It counts against the client's limits like any me
 
 ### 3.8 Privacy and retention
 
+- *(Changed when built: all message text, sent and received, is now stored encrypted and kept
+  for the number of days each client chooses on its page, up to 90; see `protocol.md` §5.
+  `inbound_keep_days` no longer exists.)*
 - Incoming text is kept until delivered to the client, then for `inbound_keep_days`
   (default 7, 0 = erase at once), then erased; metadata follows `retention_days`.
 - If delivery gives up (§3.4, after 3 days), the text is kept for `inbound_keep_days` more

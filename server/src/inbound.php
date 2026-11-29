@@ -106,7 +106,7 @@ function store_inbound(array $device, array $in): ?int
     }
     q('INSERT INTO inbound_messages (uid, device_id, sim, sender, sender_raw, text, parts, received_at, created_at, kind,
         client_id, in_reply_to, delivery_status, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        [$uid, $device['id'], (int) ($in['sim'] ?? 0), $sender, $raw, $text, max(1, min(10, (int) ($in['parts'] ?? 1))),
+        [$uid, $device['id'], (int) ($in['sim'] ?? 0), $sender, $raw, seal($text), max(1, min(10, (int) ($in['parts'] ?? 1))),
             $received, $now, $kind, $client['id'] ?? null, $client ? $reply['uid'] : null, 'none', null]);
     $id = (int) db()->lastInsertId();
 
@@ -150,10 +150,11 @@ function schedule_delivery(int $id, array $client, int $now): void
     }
 }
 
-/** With inbound_keep_days = 0, the text goes as soon as the message is finished (delivered, given up or page only). */
+/** A client that keeps no text (0 days): the text goes as soon as the message is finished (delivered, given up or page only). */
 function erase_if_due(int $id): void
 {
-    if ((int) config()['inbound_keep_days'] === 0) {
+    $m = row('SELECT client_id FROM inbound_messages WHERE id = ?', [$id]);
+    if ($m !== null && $m['client_id'] !== null && !config()['keep_text'] && text_days((int) $m['client_id']) === 0) {
         q('UPDATE inbound_messages SET text = NULL WHERE id = ? AND finished_at IS NOT NULL', [$id]);
     }
 }
@@ -162,7 +163,7 @@ function erase_if_due(int $id): void
 function inbound_payload(array $m): array
 {
     return ['type' => $m['kind'], 'id' => $m['uid'], 'seq' => (int) $m['id'], 'from' => $m['sender'],
-        'text' => $m['text'], 'received_at' => iso((int) $m['received_at']), 'parts' => (int) $m['parts'],
+        'text' => unseal($m['text']), 'received_at' => iso((int) $m['received_at']), 'parts' => (int) $m['parts'],
         'in_reply_to' => $m['in_reply_to']];
 }
 
@@ -211,12 +212,13 @@ function push_inbound(array $m): ?string
         }
     }
     if ($m['in_kannel_url'] !== '') {
-        $words = preg_split('/\s+/', trim((string) $m['text']), -1, PREG_SPLIT_NO_EMPTY);
+        $text = (string) unseal($m['text']);
+        $words = preg_split('/\s+/', trim($text), -1, PREG_SPLIT_NO_EMPTY);
         $url = strtr($m['in_kannel_url'], [
             '%%' => '%',
             '%p' => rawurlencode($m['sender']),
             '%P' => '',
-            '%b' => rawurlencode((string) $m['text']),
+            '%b' => rawurlencode($text),
             '%a' => rawurlencode(implode(' ', $words)),
             '%k' => rawurlencode($words[0] ?? ''),
             '%t' => rawurlencode(date('Y-m-d H:i:s', (int) $m['received_at'])),
@@ -332,11 +334,22 @@ function purge_inbound(): void
 {
     $cfg = config();
     $now = time();
-    q('UPDATE inbound_messages SET text = NULL WHERE text IS NOT NULL AND finished_at IS NOT NULL AND finished_at < ?',
-        [$now - (int) $cfg['inbound_keep_days'] * 86400]);
+    // Text of linked messages: the client's own number of days, counted from when it arrived.
+    foreach (q('SELECT id FROM clients')->fetchAll() as $c) {
+        $days = text_days((int) $c['id']);
+        if (!$cfg['keep_text'] && $days >= 0) {
+            q('UPDATE inbound_messages SET text = NULL WHERE text IS NOT NULL AND client_id = ? AND finished_at IS NOT NULL AND received_at < ?',
+                [$c['id'], $now - $days * 86400]);
+        }
+        if (($cutoff = row_cutoff((int) $c['id'], $now)) !== null) {
+            q('DELETE FROM inbound_messages WHERE client_id = ? AND created_at < ?', [$c['id'], $cutoff]);
+        }
+    }
     // Unassigned messages may be personal ones that have nothing to do with any client.
     q("DELETE FROM inbound_messages WHERE kind = 'unassigned' AND created_at < ?", [$now - (int) $cfg['inbound_unassigned_days'] * 86400]);
-    q('DELETE FROM inbound_messages WHERE created_at < ?', [$now - (int) $cfg['retention_days'] * 86400]);
+    // Without a client (or of a deleted one): retention_days.
+    q('DELETE FROM inbound_messages WHERE (client_id IS NULL OR client_id NOT IN (SELECT id FROM clients)) AND created_at < ?',
+        [$now - (int) $cfg['retention_days'] * 86400]);
     // The SIM's own messages: the last 20 per phone.
     foreach (q("SELECT device_id FROM inbound_messages WHERE kind = 'sim' GROUP BY device_id HAVING COUNT(*) > 20")->fetchAll() as $r) {
         $keep = (int) val("SELECT id FROM inbound_messages WHERE kind = 'sim' AND device_id = ? ORDER BY id DESC LIMIT 1 OFFSET 19",

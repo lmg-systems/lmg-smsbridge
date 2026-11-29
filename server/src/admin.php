@@ -397,9 +397,9 @@ function admin_action(string $self, string $action): ?array
                 return ['err', 'That username already exists.'];
             }
             $pass = bin2hex(random_bytes(16));
-            q('INSERT INTO clients (name, username, password_hash, ttl_seconds, created_at) VALUES (?, ?, ?, ?, ?)',
+            q('INSERT INTO clients (name, username, password_hash, ttl_seconds, text_days, created_at) VALUES (?, ?, ?, ?, ?, ?)',
                 [$name ?: $user, $user, password_hash($pass, PASSWORD_DEFAULT),
-                    (int) config()['message_ttl_seconds'], time()]);
+                    (int) config()['message_ttl_seconds'], (int) config()['text_days'], time()]);
             return ['ok', 'Client created. Username <code>' . h($user) . '</code>, password <code>'
                 . h($pass) . '</code> — copy it now, it is not shown again.'];
         case 'client_save':
@@ -425,6 +425,9 @@ function admin_action(string $self, string $action): ?array
                 $v[$f] = mb_substr($url, 0, 1000);
             }
             $v['in_pull'] = ($_POST['in_pull'] ?? '') === '1' ? 1 : 0;
+            if (isset($_POST['text_days'])) {
+                $v['text_days'] = posted_text_days($_POST['text_days']);
+            }
             $v['auto_reply'] = mb_substr(trim((string) ($_POST['auto_reply'] ?? '')), 0, 500);
             save_row('clients', $id, $v);
             // With "Any phone" the boxes are off and not sent; the links stay, as phones limited to some clients use them.
@@ -464,6 +467,11 @@ function admin_action(string $self, string $action): ?array
             $clientId = 0;
             $pin = null;
             $here = null;
+            // From a conversation: through the phone the person writes to (when it is active).
+            if (in_array($action, ['client_send', 'test'], true) && ($_POST['pin'] ?? '') !== ''
+                && val('SELECT id FROM devices WHERE id = ? AND active = 1', [(int) $_POST['pin']])) {
+                $pin = (int) $_POST['pin'];
+            }
             if ($action === 'client_send') {
                 $c = row('SELECT * FROM clients WHERE id = ?', [$id]);
                 if ($c === null) {
@@ -491,7 +499,8 @@ function admin_action(string $self, string $action): ?array
                 return ['err', h(opt_out_error($numbers)), $here];
             }
             enqueue($clientId, $numbers[0], (string) $_POST['text'], 'admin', '', '', 0, 'admin', $pin);
-            return ['ok', 'Message queued.' . ($warn ?? ''), $here];
+            $back = (string) ($_POST['back'] ?? '');
+            return ['ok', 'Message queued.' . ($warn ?? ''), str_starts_with($back, $self . '/conversation') ? $back : $here];
         case 'pw_generate':
             $_SESSION['pending_pw'] = [generate_admin_password(), time()];
             return ['ok', 'A new password was generated. It is not in use yet.', $self . '/password'];
@@ -1093,7 +1102,10 @@ function client_page(string $self, array $c, ?array $flash): string
             . h($c['username']) . '" disabled><button form="client-reset">Reset password</button></div></div>'
             . '<div class="field"><label for="c-status">Status</label><div class="withbtn"><input id="c-status" value="'
             . ($c['active'] ? 'active' : 'suspended') . '" disabled><button form="client-toggle"'
-            . ($c['active'] ? ' class="danger">Suspend' : ' class="go">Resume') . '</button></div></div></div>'
+            . ($c['active'] ? ' class="danger">Suspend' : ' class="go">Resume') . '</button></div></div>'
+            . '<label>Keep message text (days)<input type="number" name="text_days" min="0" placeholder="for ever" value="'
+            . ((int) $c['text_days'] < 0 ? '' : (int) $c['text_days']) . '"><small>sent and received, stored encrypted; empty = for ever, '
+            . '0 = erased once final; the client can change it on its page</small></label></div>'
             . '<div class="cardfoot"><p class="muted oneline">The client signs in with its username and password (Kannel '
             . '<code>username</code>/<code>password</code>, or HTTP Basic on the JSON API). With them, it can also sign in on '
             . '<a href="' . h($self) . '">this page</a> to see its indicators and history and send SMS.</p>'
@@ -1170,7 +1182,7 @@ function device_page(string $self, array $d, ?array $flash): string
 
 function messages_table(string $self, array $rows, bool $full, bool $portal = false): string
 {
-    $showText = $full && config()['keep_text'];
+    $showText = $full;
     $html = '<div class="tw"><table><tr><th>Created</th><th>To</th>' . ($portal ? '' : '<th>Client</th>')
         . ($full && !$portal ? '<th class="opt">Phone</th>' : '') . '<th class="opt">Parts</th><th>Status</th><th class="opt">Tries</th>'
         . ($full ? '<th>Sent</th>' : '') . ($showText ? '<th>Text</th>' : '')
@@ -1196,7 +1208,7 @@ function messages_table(string $self, array $rows, bool $full, bool $portal = fa
             . ($full ? '<td class="nowrap">' . fmt_time($m['sent_at'])
                 . ($m['delivered_at'] !== null ? '<small class="sub">delivered ' . date('g:i A', (int) $m['delivered_at']) . '</small>' : '')
                 . '</td>' : '')
-            . ($showText ? '<td>' . h($m['text'] ?? '') . '</td>' : '')
+            . ($showText ? '<td class="intext">' . (($t = unseal($m['text'])) !== null ? h($t) : '<i class="muted">—</i>') . '</td>' : '')
             . '<td class="errtxt">' . error_cell((string) $m['error']) . '</td>' . ($portal ? '' : '<td>'
             . (in_array($m['status'], ['queued', 'leased'], true) ? form($self, 'cancel', 'Cancel', ['id' => $m['id']], 'link') : '')
             . '</td>') . '</tr>';
@@ -1291,8 +1303,8 @@ function history(string $self, ?array $flash): string
         . '<div class="fbtn"><button>Filter</button><a href="' . h("$self/history") . '">Clear</a></div></form>'
         . '<p class="muted">' . $total . ' message' . ($total === 1 ? '' : 's')
         . ($total > $per ? " · page $page of $pages" : '')
-        . (config()['keep_text'] ? '' : ' · message text is not stored') . ' · kept for '
-        . (int) config()['retention_days'] . ' days</p>'
+        . ' · text kept as each client chose, encrypted · messages kept for '
+        . (int) config()['retention_days'] . ' days, or as long as their text</p>'
         . messages_table($self, $rows, true);
 
     if ($pages > 1) {
@@ -1370,6 +1382,9 @@ function page(string $title, string $body): void
         . '.chat{display:flex;flex-direction:column;gap:8px;margin-bottom:8px}.bubble{max-width:75%;padding:8px 12px;border-radius:12px;border:1px solid var(--bd)}'
         . '.bubble small{display:block;color:var(--mut);font-size:11px;margin-top:4px}.bubble.out{align-self:flex-end;background:#e7f3ec;border-color:#c9e6d3}'
         . '.bubble.in{align-self:flex-start;background:#fff}.stats.instats{margin-top:-8px}'
+        . 'form.reply{display:flex;gap:8px;align-items:flex-end;margin-top:12px}form.reply textarea{flex:1;font:inherit;padding:8px 10px;'
+        . 'border:1px solid var(--bd);border-radius:6px;resize:vertical;min-height:44px}'
+        . 'form.textdays{display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap}form.textdays input{width:5.5em;height:32px}form.textdays button{height:32px;padding:4px 12px}'
         . '.filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px 12px;align-items:end;margin-bottom:8px}'
         . '.filters label{margin:0;font-size:13px;color:var(--mut)}.filters input,.filters select{width:100%;height:36px}'
         . '.fbtn{display:flex;gap:12px;align-items:center;height:36px}.muted{color:var(--mut);font-size:13px;margin:4px 0 8px}'
@@ -1471,13 +1486,20 @@ function portal(string $self, array $c, string $sub): void
                 session_destroy();
                 header("Location: $self");
                 return;
+            case 'text_days':
+                $days = posted_text_days($_POST['days'] ?? '');
+                q('UPDATE clients SET text_days = ? WHERE id = ?', [$days, $c['id']]);
+                $_SESSION['flash'] = ['ok', 'Message text is now ' . text_days_label($days) . '.'];
+                break;
             case 'send':
                 [$numbers, $error] = validate_send([(string) ($_POST['to'] ?? '')], (string) ($_POST['text'] ?? ''));
                 $error ??= opted_out((int) $c['id'], $numbers[0]) ? opt_out_error($numbers) : null;
                 if ($error !== null) {
                     $_SESSION['flash'] = ['err', h($error)];
                 } else {
-                    enqueue((int) $c['id'], $numbers[0], (string) $_POST['text'], '', '', '', 0, 'portal');
+                    $pin = ($_POST['pin'] ?? '') !== '' && val('SELECT id FROM devices WHERE id = ? AND active = 1', [(int) $_POST['pin']])
+                        ? (int) $_POST['pin'] : null;
+                    enqueue((int) $c['id'], $numbers[0], (string) $_POST['text'], '', '', '', 0, 'portal', $pin);
                     $_SESSION['flash'] = ['ok', 'Message queued.'];
                 }
                 break;
@@ -1496,7 +1518,9 @@ function portal(string $self, array $c, string $sub): void
         return;
     }
     if ($parts[0] === 'conversation' && count($parts) === 1) {
-        page('Conversation · LG-smsBridge', conversation_page($self, null, $c, true));
+        $flash = $_SESSION['flash'] ?? null;
+        unset($_SESSION['flash']);
+        page('Conversation · LG-smsBridge', conversation_page($self, $flash, $c, true));
         return;
     }
     if ($sub !== '' && $sub !== '/') {
@@ -1573,8 +1597,8 @@ function portal_history(string $self, array $c): array
         . '<div class="fbtn"><button>Filter</button><a href="' . h($self) . '#history">Clear</a></div></form>';
     $table = '<p class="muted">' . $total . ' message' . ($total === 1 ? '' : 's')
         . ($total > $per ? " · page $page of $pages" : '')
-        . (config()['keep_text'] ? '' : ' · message text is not stored') . ' · kept for '
-        . (int) config()['retention_days'] . ' days</p>' . messages_table($self, $rows, true, true);
+        . ' · text kept as each client chose, encrypted · messages kept for '
+        . (int) config()['retention_days'] . ' days, or as long as their text</p>' . messages_table($self, $rows, true, true);
     if ($pages > 1) {
         $link = fn(int $p, string $label) => '<a href="' . h($self . '?' . http_build_query($query + ['page' => $p])) . '#history">'
             . $label . '</a>';
@@ -1614,6 +1638,12 @@ function portal_settings(string $self, array $c): string
             . ($c['in_webhook_secret'] !== '' ? 'signed: check <code>X-Smsbridge-Signature</code> with the secret the administrator gave you'
                 : 'not signed') . '</small>' : 'none — the administrator sets it', '', false)
         . ($c['in_kannel_url'] !== '' ? $row('Incoming: Kannel style', h($c['in_kannel_url']), '', false) : '')
+        . $row('Message text', '<form method="post" action="' . h($self) . '" class="inline textdays">' . csrf_field()
+            . '<input type="hidden" name="action" value="text_days"><input type="hidden" name="back" value="' . h($self) . '#settings">'
+            . 'Keep for <input type="number" name="days" min="0" placeholder="ever" value="' . ((int) $c['text_days'] < 0 ? '' : (int) $c['text_days'])
+            . '" aria-label="Days"> days <button class="plain">Save</button></form>',
+            'sent and received; stored encrypted on the server; now ' . text_days_label((int) $c['text_days'])
+            . '; empty = for ever, 0 = erased as soon as a message is final', false)
         . $row('Message lifetime', (int) $c['ttl_seconds'] > 0 ? 'A message not sent within ' . duration((int) $c['ttl_seconds'])
             . ' expires.' : 'Messages wait until they are sent; they do not expire.', '', false)
         . '</table></div></details></section>';

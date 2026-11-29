@@ -20,7 +20,7 @@ function enqueue(int $clientId, string $to, string $text, string $sender, string
     $uid = random_id();
     q('INSERT INTO messages (uid, client_id, to_number, sender, text, parts, status, callback_kind,
         callback_url, dlr_mask, created_at, origin, pin_device_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        [$uid, $clientId, $to, mb_substr($sender, 0, 32), $text, sms_parts($text), 'queued',
+        [$uid, $clientId, $to, mb_substr($sender, 0, 32), seal($text), sms_parts($text), 'queued',
             $callbackKind, $callbackUrl, $dlrMask, time(), $origin, $pinDevice]);
     return $uid;
 }
@@ -231,7 +231,7 @@ function lease_next(array $device): array
                 [$device['id'], $now + $cfg['lease_seconds'], $now, $a['id']])->rowCount();
             if ($taken === 1) {
                 q('UPDATE devices SET last_lease_at = ? WHERE id = ?', [$now, $device['id']]);
-                return [['id' => $a['uid'], 'to' => $a['to_number'], 'text' => $a['text']], 0];
+                return [['id' => $a['uid'], 'to' => $a['to_number'], 'text' => unseal($a['text'])], 0];
             }
         }
     }
@@ -287,7 +287,7 @@ function lease_next(array $device): array
         if ($taken === 1) {
             q('UPDATE devices SET last_lease_at = ? WHERE id = ?', [$now, $device['id']]);
             q('UPDATE clients SET last_taken_at = ? WHERE id = ?', [$now, $m['client_id']]);
-            return [['id' => $m['uid'], 'to' => $m['to_number'], 'text' => $m['text']], 0];
+            return [['id' => $m['uid'], 'to' => $m['to_number'], 'text' => unseal($m['text'])], 0];
         }
     }
     return [null, min($soonest ?? $poll, $poll)];
@@ -356,7 +356,8 @@ function set_status(array $m, string $status, string $error): void
     if (in_array($status, FINAL_STATES, true)) {
         $fields[] = 'finished_at = COALESCE(finished_at, ?)';
         $params[] = $now;
-        if (!config()['keep_text']) {
+        // A client that keeps no text (0 days) has it erased as soon as the message is final.
+        if (!config()['keep_text'] && text_days((int) $m['client_id']) === 0) {
             $fields[] = 'text = NULL';
         }
     }
@@ -492,9 +493,26 @@ function http_call(string $method, string $url, ?string $body, array $headers = 
 function purge(): void
 {
     $cfg = config();
-    $cutoff = time() - $cfg['retention_days'] * 86400;
-    q('DELETE FROM callbacks WHERE message_id IN (SELECT id FROM messages WHERE created_at < ?)', [$cutoff]);
-    q('DELETE FROM messages WHERE created_at < ?', [$cutoff]);
+    $now = time();
+    // Text: each client's own number of days (the admin's messages: the server's default).
+    $ids = array_merge([0], array_map('intval', array_column(q('SELECT id FROM clients')->fetchAll(), 'id')));
+    foreach ($ids as $id) {
+        $days = text_days($id);
+        if (!$cfg['keep_text'] && $days >= 0) {
+            q("UPDATE messages SET text = NULL WHERE text IS NOT NULL AND client_id = ? AND created_at < ?
+               AND status IN ('sent', 'delivered', 'undelivered', 'failed', 'expired')", [$id, $now - $days * 86400]);
+        }
+        // Rows last at least as long as their text (for ever when the client keeps it for ever).
+        if (($cutoff = row_cutoff($id, $now)) !== null) {
+            q('DELETE FROM callbacks WHERE message_id IN (SELECT id FROM messages WHERE client_id = ? AND created_at < ?)', [$id, $cutoff]);
+            q('DELETE FROM messages WHERE client_id = ? AND created_at < ?', [$id, $cutoff]);
+        }
+    }
+    // Messages of deleted clients.
+    $cutoff = $now - (int) $cfg['retention_days'] * 86400;
+    $known = implode(',', $ids);
+    q("DELETE FROM callbacks WHERE message_id IN (SELECT id FROM messages WHERE client_id NOT IN ($known) AND created_at < ?)", [$cutoff]);
+    q("DELETE FROM messages WHERE client_id NOT IN ($known) AND created_at < ?", [$cutoff]);
     q('DELETE FROM pairing_codes WHERE expires_at < ?', [time()]);
     q('DELETE FROM auth_failures WHERE at < ?', [time() - 86400]);
 }

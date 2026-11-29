@@ -90,7 +90,8 @@ The tables are created, and later updated, on the first request: no shell is nee
    lifetime becomes `expired`, and the client is told.
 2. **Status callbacks:** a callback or `dlr-url` that did not answer 2xx is tried again,
    up to 10 times over a few hours.
-3. **Clean-up (privacy):** messages older than `retention_days` (default 30), expired
+3. **Clean-up (privacy):** message text past each client's chosen days, messages older than
+   `retention_days` (default 90), expired
    pairing codes and failed sign-ins older than 24 hours are deleted.
 
 Without the cron, 1 and 2 still run whenever a phone polls (every 5 seconds) or the admin
@@ -170,8 +171,11 @@ For everything else — the JSON API, delivery reports and code examples — see
 - **Sender:** the recipient sees the SIM's number. The `from` parameter is only stored.
 - **Duplicates:** a phone that sends but cannot report before its lease ends
   (120 s) may send a message twice.
-- **Privacy:** the text is erased when the message reaches a final state, and the
-  rest after `retention_days`.
+- **Privacy:** message text (sent and received) is stored encrypted with a key kept in
+  its own file (`var/text.key`, created by the server; back it up with the database, or
+  the text cannot be read). Each client chooses on its page how many days its text is
+  kept (90 by default, `text_days`; empty = for ever, 0 = erased once final); message rows
+  go after `retention_days` (90), never before their text.
 
 ## Tests
 

@@ -25,10 +25,11 @@ function delivery_chip(array $m): string
 
 function inbound_text(array $m, bool $alerts = false): string
 {
-    if ($m['text'] === null) {
-        return '<i class="muted">erased</i>';
+    $plain = unseal($m['text']);
+    if ($plain === null) {
+        return '<i class="muted">' . ($m['text'] === null ? 'erased' : 'unreadable') . '</i>';
     }
-    $t = h($m['text']);
+    $t = h($plain);
     return $alerts ? (string) preg_replace(SIM_ALERT_WORDS, '<mark>$0</mark>', $t) : $t;
 }
 
@@ -185,10 +186,9 @@ function inbound_list(string $self, string $here, bool $admin, array $baseWhere 
         . '<div class="fbtn"><button>Filter</button><a href="' . h($here . $anchor) . '">Clear</a></div></form>';
 
     $query = array_filter($f, fn($v) => $v !== '');
-    $keep = (int) config()['inbound_keep_days'];
     $table = '<p class="muted">' . $total . ' message' . ($total === 1 ? '' : 's') . ($total > $per ? " · page $page of $pages" : '')
-        . ' · text kept ' . ($keep === 0 ? 'until delivered' : 'for ' . $keep . ' day' . ($keep === 1 ? '' : 's') . ' after delivery')
-        . '</p>' . inbound_table($self, $rows, $admin ? 'admin' : 'portal');
+        . ' · text stored encrypted, kept as long as each client chose (unassigned: '
+        . (int) config()['inbound_unassigned_days'] . ' days)</p>' . inbound_table($self, $rows, $admin ? 'admin' : 'portal');
     if ($pages > 1) {
         $link = fn(int $p, string $label) => '<a href="' . h($here . '?' . http_build_query($query + ['ipage' => $p]) . $anchor) . '">' . $label . '</a>';
         $table .= '<nav class="pager">' . ($page > 1 ? $link($page - 1, '← Newer') : '<span></span>')
@@ -263,7 +263,7 @@ function conversation_page(string $self, ?array $flash, ?array $client, bool $po
     usort($items, fn($a, $b) => $a[0] <=> $b[0]);
     $list = '';
     foreach ($items as [$at, $dir, $m]) {
-        $text = $dir === 'out' ? ($m['text'] !== null ? h($m['text']) : '<i class="muted">text not kept</i>') : inbound_text($m);
+        $text = $dir === 'out' ? (($t = unseal($m['text'])) !== null ? h($t) : '<i class="muted">text not kept</i>') : inbound_text($m);
         $meta = date('Y-m-d H:i', $at) . ' · ' . ($dir === 'out'
             ? h(STATUS_LABELS[$m['status']] ?? $m['status']) . (($m['origin'] ?? '') === 'auto' ? ' · automatic reply' : '')
             : h(INBOUND_KINDS[$m['kind']] ?? $m['kind']));
@@ -271,7 +271,47 @@ function conversation_page(string $self, ?array $flash, ?array $client, bool $po
     }
     return $head . '<section class="card"><h2>Conversation with ' . h($number) . ($client && !$portal ? ' <small>' . h($client['name']) . '</small>' : '')
         . '</h2><div class="chat">' . ($list ?: '<p class="muted">No messages.</p>') . '</div>'
+        . conversation_form($self, $number, $client, $portal)
         . '<p class="muted">Sent on the right, received on the left. Text is shown only while it is kept.</p></section>';
+}
+
+/**
+ * The phone this conversation goes through: the one the person last wrote to, else the one that last
+ * sent to them. A reply then comes from the number they know. Null = any phone.
+ */
+function conversation_phone(string $number, int $clientId): ?array
+{
+    $in = row('SELECT device_id, received_at AS at FROM inbound_messages WHERE sender = ? AND device_id IS NOT NULL AND '
+        . ($clientId ? 'client_id = ?' : 'client_id IS NULL') . ' ORDER BY id DESC LIMIT 1', $clientId ? [$number, $clientId] : [$number]);
+    $out = row('SELECT device_id, sent_at AS at FROM messages WHERE to_number = ? AND client_id = ? AND device_id IS NOT NULL
+                ORDER BY sent_at DESC, id DESC LIMIT 1', [$number, $clientId]);
+    $pick = $in && (!$out || (int) $in['at'] >= (int) $out['at']) ? $in : $out;
+    return $pick ? row('SELECT * FROM devices WHERE id = ? AND active = 1', [$pick['device_id']]) : null;
+}
+
+/** Writing in a conversation: as that client (or as admin), to that number, through the same phone. */
+function conversation_form(string $self, string $number, ?array $client, bool $portal): string
+{
+    $cid = $client ? (int) $client['id'] : 0;
+    if (opted_out($cid, $number)) {
+        return '<p class="warn">This number sent STOP: messages to it are refused until it sends '
+            . h(implode(' or ', config()['optin_keywords'])) . '.</p>';
+    }
+    $phone = conversation_phone($number, $cid);
+    $action = $portal ? 'send' : ($client ? 'client_send' : 'test');
+    return '<form method="post" action="' . h($self) . '" class="reply">' . csrf_field()
+        . '<input type="hidden" name="action" value="' . $action . '">'
+        . ($client && !$portal ? '<input type="hidden" name="id" value="' . $cid . '">' : '')
+        . '<input type="hidden" name="to" value="' . h($number) . '">'
+        . ($phone ? '<input type="hidden" name="pin" value="' . (int) $phone['id'] . '">' : '')
+        . '<input type="hidden" name="back" value="' . h($_SERVER['REQUEST_URI'] ?? $self) . '">'
+        . '<textarea id="cvtext" name="text" rows="2" maxlength="' . (int) config()['max_text_length'] . '" required placeholder="Write a message"></textarea>'
+        . '<button class="go">Send</button></form>'
+        . '<div class="testinfo"><div class="smsinfo" tabindex="0" aria-describedby="cvtip"><span id="cvcount"></span>'
+        . '<div class="tip" id="cvtip" role="tooltip"></div></div><small class="muted">'
+        . ($client ? 'Sent as ' . h($client['name']) . ', with its limits' : 'Sent as admin')
+        . ($phone ? ' · through ' . h(device_label($phone)) . ', the phone this person writes to' : ' · through any phone') . '</small></div>'
+        . sms_counter_js('cv');
 }
 
 /** The client page's "Incoming messages" card (inside the autosave form). */

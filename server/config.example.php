@@ -29,14 +29,18 @@ return [
     // 'lockout_failures' => 5,     // 0 = off
     // 'lockout_window' => 900,
     // 'lockout_seconds' => 900,
-    // 'keep_text' => false,
+    // Message text is stored encrypted; each client chooses how many days it is kept (new clients start with text_days).
+    // The key is created once in var/text.key (back it up with the database) unless text_key is set.
+    // 'text_days' => 90,
+    // 'text_key' => '',               // base64 of 32 bytes, instead of the key file
+    // 'text_key_file' => '',          // another place for the key file
+    // 'keep_text' => false,           // true = keep all text until the message row is deleted
     // Incoming SMS (replies): see docs/inbound-sms.md.
     // 'inbound_link_days' => 7,        // a reply links to a message sent to that number within this many days
-    // 'inbound_keep_days' => 7,        // text kept after the client has it (0 = erased at once)
     // 'inbound_unassigned_days' => 7,  // unassigned messages are deleted after this many days
     // 'inbound_per_minute' => 120,     // per phone
     // 'optout_keywords' => ['STOP', 'PARAR', 'SAIR', 'CANCELAR', 'UNSUBSCRIBE'],
     // 'optin_keywords' => ['START', 'INICIAR'],
     // 'allow_private_callbacks' => false,  // true only for tests on a local network
-    // 'retention_days' => 30,
+    // 'retention_days' => 90,
 ];
