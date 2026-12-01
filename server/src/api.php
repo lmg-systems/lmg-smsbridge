@@ -394,7 +394,7 @@ function device_status(string $uid): void
     }
     $b = json_body();
     $status = (string) ($b['status'] ?? '');
-    if (!in_array($status, ['sent', 'failed', 'delivered', 'undelivered'], true)) {
+    if (!in_array($status, ['sent', 'failed', 'delivered', 'undelivered', 'uncertain'], true)) {
         json_response(400, ['error' => 'invalid status']);
         return;
     }

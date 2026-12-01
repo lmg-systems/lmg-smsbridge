@@ -11,6 +11,7 @@ const FINAL_STATES = ['sent', 'delivered', 'undelivered', 'failed', 'expired'];
 const UNCERTAIN_ERROR = 'the phone took it and went silent; not sent again, to avoid a duplicate (it may have gone out)';
 
 // Error of a queued message whose recipient opted out of its client's messages before it went.
+const APP_STOPPED_ERROR = 'the app stopped while sending it; it may have gone out';
 const OPTED_OUT_ERROR = 'recipient opted out (sent STOP); not sent';
 
 // Kannel delivery report types.
@@ -56,7 +57,7 @@ function housekeeping(): void
 {
     $cfg = config();
     $now = time();
-    q("UPDATE messages SET status = 'uncertain', lease_until = ? WHERE status = 'leased' AND lease_until < ?",
+    q("UPDATE messages SET status = 'uncertain', error = '', lease_until = ? WHERE status = 'leased' AND lease_until < ?",
         [$now + (int) $cfg['uncertain_seconds'], $now]);
     foreach (q("SELECT m.*, c.resend_uncertain FROM messages m LEFT JOIN clients c ON c.id = m.client_id
                 WHERE m.status = 'uncertain' AND m.lease_until < ?", [$now])->fetchAll() as $m) {
@@ -65,7 +66,7 @@ function housekeeping(): void
         } elseif ((int) $m['attempts'] >= $cfg['max_attempts']) {
             set_status($m, 'failed', 'no report from the phone');
         } else {
-            q("UPDATE messages SET status = 'queued', device_id = NULL, lease_until = NULL
+            q("UPDATE messages SET status = 'queued', device_id = NULL, lease_until = NULL, error = ''
                WHERE id = ? AND status = 'uncertain'", [$m['id']]);
         }
     }
@@ -241,9 +242,10 @@ function lease_next(array $device): array
 
     // A phone asks for a message only after reporting the one it had (docs/protocol.md §3): one still
     // leased to it, or uncertain, never reached it (the answer was lost). Back to the queue; not an attempt.
+    // Not one the phone itself reported as uncertain (the app stopped while sending it): that one waits.
     q("UPDATE messages SET status = 'queued', device_id = NULL, lease_until = NULL,
        attempts = CASE WHEN attempts > 0 THEN attempts - 1 ELSE 0 END
-       WHERE device_id = ? AND status IN ('leased', 'uncertain')", [$device['id']]);
+       WHERE device_id = ? AND (status = 'leased' OR (status = 'uncertain' AND error = ''))", [$device['id']]);
 
     $wait = limit_wait('device_id', $device, $device['last_lease_at'] === null ? null : (int) $device['last_lease_at'], $now);
     if ($wait > 0) {
@@ -380,6 +382,17 @@ function device_report(array $device, string $uid, string $status, string $error
         // A late report after the lease ran out: the phone did act on it.
         'queued' => ['sent', 'failed'],
     ];
+    if ($status === 'uncertain') {
+        // The app stopped while sending it (killed, phone restarted): it may have gone out. Wait for
+        // uncertain_seconds like a lease that ran out, then the client's choice (see housekeeping).
+        if (!in_array($m['status'], ['leased', 'uncertain'], true)) {
+            return $m['status'] === 'queued' ? "cannot go from queued to uncertain" : null;
+        }
+        q("UPDATE messages SET lease_until = CASE WHEN status = 'leased' THEN ? ELSE lease_until END,
+           status = 'uncertain', error = ? WHERE id = ?",
+            [time() + (int) config()['uncertain_seconds'], APP_STOPPED_ERROR, $m['id']]);
+        return null;
+    }
     if ($m['status'] === $status) {
         return null; // repeated report
     }

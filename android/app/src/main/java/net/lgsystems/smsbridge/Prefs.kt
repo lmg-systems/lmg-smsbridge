@@ -94,6 +94,14 @@ class Prefs(private val context: Context) {
         p.edit().putInt("count_${kind}_$day", count(kind, day) + 1).apply()
     }
 
+    /**
+     * Id of the message being handed to Android right now; empty otherwise. Still set when the loop
+     * comes round again (the app was killed mid-send, or the send threw): it may have gone out.
+     */
+    var sending: String
+        get() = p.getString("sending", "") ?: ""
+        set(v) { p.edit().putString("sending", v).commit() }
+
     @Synchronized
     fun addReport(id: String, status: String, error: String) {
         val list = JSONArray(p.getString("reports", "[]"))

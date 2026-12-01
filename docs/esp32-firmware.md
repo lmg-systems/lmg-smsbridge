@@ -138,11 +138,21 @@ Changing the name later on the page sends `hello` at once.
 ```
 start → power modem → wait for SIM and network → connect Wi-Fi → hello
 loop:
-  send pending reports (oldest first)
+  send pending reports (oldest first); any of them not sent → back off, do NOT call next
   POST /device/v1/next  {app_version, info}
-  message?  → send it (§8) → queue report sent/failed → send reports → ask again at once
+  message?  → note its id in NVS ("sending") → send it (§8) → queue report sent/failed
+            → clear the note → send reports → ask again at once
   no message → wait retry_after seconds (server decides; default 5)
 ```
+
+- **Never ask for work while a `sent` / `failed` report is still unsent.** The server reads a
+  `next` from a device that still holds a message as "the answer that carried it was lost" and
+  puts the message back in the queue for another device (`protocol.md` §3). Calling `next`
+  with an unsent report would make that message go out twice.
+- **Restart in the middle of a send.** On start, if the "sending" note is in NVS (power cut or
+  watchdog reset after `AT+CMGS` began, before the report was queued), queue the report
+  `uncertain` for that id, clear the note, and send it before the first `next`. The server then
+  waits and applies the client's choice instead of handing the message to another device.
 
 - `info` (≤ 255 characters), for the dashboard:
   `LTE <operator>, RSSI -71 dBm, Wi-Fi -58 dBm, up 3 d 4 h, A7670E-FASE` (operator from
@@ -163,7 +173,8 @@ loop:
 | 200 | as above |
 | 401 | token no longer valid (device removed or paired again): forget the token, stop, open the portal |
 | 403 `phone suspended` | keep the token; wait `retry_after` (default 60 s); status "suspended" |
-| 404 / 409 on a report | report is final on the server: drop it |
+| 403 `HTTPS required…` | the server address uses `http://`: stop with that error and open the portal (not "suspended") |
+| 400 / 404 / 409 on a report | the server will never accept it (final, unknown, or a status an older server does not know): drop it |
 | 429 | locked out after failed sign-ins: wait `Retry-After` |
 | 301/302/307/308 | if the target is the same address on `https://`, switch to it once and store it; otherwise stop with the error "the server redirects to …" |
 | network error, 5xx, timeout | back off 5, 10, 20, 40, 60 s (cap 60 s), then continue |
@@ -278,6 +289,7 @@ This is the same mapping as the Android app.
 | T7 | SIM removed while running | no `next` calls; device greys out on the dashboard; back to normal when re-inserted |
 | T8 | Server down 5 min, then up | reports kept and sent afterwards; no message lost |
 | T9 | Power cut right after a send | the `sent` report is sent after restart |
+| T9b | Power cut during `AT+CMGS` (before `OK`) | after restart the report `uncertain` goes first; the message is not given to another device |
 | T10 | Phone suspended on the dashboard | 403 handled, waits, keeps pairing; resumes after Resume |
 | T11 | Phone removed on the dashboard | 401: token forgotten, portal opens |
 | T12 | Pair again with a new code | same device record (alias and limits kept) |

@@ -114,6 +114,14 @@ class GatewayService : Service() {
         var lastSweep = 0L
         while (running) {
             val api = Api(prefs.server, prefs.token)
+            // A send that never finished (app killed, phone restarted): it may have gone out. Tell the server
+            // before asking for work, so it waits instead of giving the message to another phone.
+            prefs.sending.takeIf { it.isNotEmpty() }?.let { id ->
+                prefs.addReport(id, "uncertain", "the app stopped while sending it")
+                prefs.sending = ""
+                ActivityLog.add(this, ActivityLog.Kind.WARN, "A send was interrupted",
+                    "it may have gone out · the server decides whether to send it again")
+            }
             // Paired with http:// before the app went HTTPS-only: keep the secure address from now on.
             if (api.server != prefs.server) prefs.server = api.server
             // Incoming SMS the receiver could not catch (phone locked after a reboot, app stopped): look in the inbox
@@ -197,7 +205,8 @@ class GatewayService : Service() {
                     delay = 0
                 }
             } catch (e: ApiException) {
-                if (e.code == 403 || e.code == 429) {
+                val httpsRequired = e.code == 403 && e.message.orEmpty().startsWith("HTTPS required")
+                if ((e.code == 403 && !httpsRequired) || e.code == 429) {
                     // Suspended by the administrator, or this address is locked out: wait, stay paired.
                     val phase = if (e.code == 403) Phase.SUSPENDED else Phase.LOCKED
                     if (lastProblem != phase) {
@@ -252,9 +261,11 @@ class GatewayService : Service() {
             if (client.isNotEmpty()) "client $client" else "")
         setPhase(Phase.SENDING)
         val started = System.currentTimeMillis()
+        prefs.sending = id
         val error = sender.send(id, to, msg.getString("text"))
         val secs = String.format(Locale.US, "%.1f", (System.currentTimeMillis() - started) / 1000.0)
         prefs.addReport(id, if (error == null) "sent" else "failed", error ?: "")
+        prefs.sending = ""
         prefs.increment(if (error == null) "sent" else "failed", today())
         if (error == null) {
             StatusStore.step(id, 2)
@@ -330,7 +341,8 @@ class GatewayService : Service() {
                 api.report(r.getString("id"), r.getString("status"), r.optString("error"))
                 prefs.removeReport(r)
             } catch (e: ApiException) {
-                if (e.code == 404 || e.code == 409) prefs.removeReport(r) else throw e
+                // Final, unknown, or a status an older server does not know: it will never be accepted.
+                if (e.code == 400 || e.code == 404 || e.code == 409) prefs.removeReport(r) else throw e
             }
         }
     }

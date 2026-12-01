@@ -1054,6 +1054,18 @@ try {
     lease_next(row('SELECT * FROM devices WHERE id = ?', [$pIn]));
     check($st($u4)['status'] === 'queued' && (int) $st($u4)['attempts'] === 0,
         'the phone asks for a message while holding one: it never got it, back to the queue');
+    $u5 = $took($cRe, '+351918000005');
+    q('UPDATE messages SET lease_until = ? WHERE uid = ?', [time() + 100, $u5]);
+    check(device_report($dev, $u5, 'uncertain', '') === null && $st($u5)['status'] === 'uncertain'
+        && $st($u5)['error'] === APP_STOPPED_ERROR && (int) $st($u5)['lease_until'] > time(),
+        'the phone reports it stopped mid-send: uncertain, waiting');
+    lease_next(row('SELECT * FROM devices WHERE id = ?', [$pIn]));
+    check($st($u5)['status'] === 'uncertain' && (int) $st($u5)['device_id'] === $pIn,
+        'asking for a message then does not put it back in the queue');
+    q('UPDATE messages SET lease_until = ? WHERE uid = ?', [time() - 1, $u5]);
+    housekeeping();
+    check($st($u5)['status'] === 'queued' && $st($u5)['error'] === '', 'after the wait, the client\'s choice (sent again)');
+    check(device_report($dev, $u5, 'uncertain', '') !== null, 'uncertain on a queued message is refused (the phone drops it)');
     q('UPDATE devices SET min_interval = 0 WHERE id = ?', [$pIn]);
     q("UPDATE messages SET status = 'failed' WHERE client_id IN (?, ?) AND status = 'queued'", [$cRe, $cNo]);
     [$c, $b] = $admin('GET', "$base/admin/clients/nodupco");

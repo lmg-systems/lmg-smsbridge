@@ -222,9 +222,15 @@ duplicate is possible) — back to the queue, up to `max_attempts` (default 3), 
 **do not send it again**: `failed` with the error `the phone took it and went silent; …`.
 
 **Report.** `POST /device/v1/messages/{id}/status`
-`{"status": "sent" | "failed" | "delivered" | "undelivered", "error": "…"}` → `{"ok": true}`.
+`{"status": "sent" | "failed" | "delivered" | "undelivered" | "uncertain", "error": "…"}` → `{"ok": true}`.
 Repeating a report is harmless. `sent`/`failed` close the lease; `delivered` and
 `undelivered` follow later, when the operator's delivery report reaches the phone.
+`uncertain` is for a message the device started sending and cannot tell whether it went out
+(the app was killed or the device restarted mid-send): the device notes the message id before
+sending and, if it finds that note on start, reports `uncertain` before asking for work. The
+message then waits `uncertain_seconds` and the client's choice applies, as for a lease that ran
+out; asking for a message does not return it to the queue. A server older than this answers 400:
+drop the report.
 
 **Incoming SMS.** `POST /device/v1/inbound`
 
