@@ -21,8 +21,15 @@ return [
     // Empty = such numbers are read as international (351912345678 → +351912345678).
     // 'default_country_code' => '351',
 
+    // What one client may queue: numbers per request, and messages waiting (over that → 429; 0 = no limit).
+    // 'max_recipients' => 100,
+    // 'max_queued_per_client' => 1000,
+
     // 'poll_seconds' => 5,
     // 'lease_seconds' => 120,
+    // 'uncertain_seconds' => 600,   // a phone silent after taking a message: wait this long for its report
+    // 'alert_cron_minutes' => 5,    // dashboard and /health warnings
+    // 'alert_queue_minutes' => 15,
     // 'max_attempts' => 3,
     // Lockout after failed sign-ins (admin, clients, pairing codes, phone tokens):
     // this many failures from one IP within the window lock that IP for lockout_seconds.

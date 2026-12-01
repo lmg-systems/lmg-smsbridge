@@ -21,6 +21,7 @@ file_put_contents($cfgFile, '<?php return ' . var_export([
     'setup_code_file' => "$dir/setup.code",
     // The test server is plain HTTP on 127.0.0.1 (the refusal is tested by switching this on).
     'require_https' => false,
+    'uncertain_seconds' => 2,
 ], true) . ';');
 putenv("SMSBRIDGE_CONFIG=$cfgFile");
 
@@ -38,7 +39,9 @@ $srv = proc_open([PHP_BINARY, '-S', "127.0.0.1:$port", '-t', $public, "$public/i
 file_put_contents("$dir/sink.php", '<?php file_put_contents(' . var_export($sink, true)
     . ', $_SERVER["REQUEST_METHOD"] . " " . $_SERVER["REQUEST_URI"] . " " . file_get_contents("php://input")
     . " sig=" . ($_SERVER["HTTP_X_SMSBRIDGE_SIGNATURE"] ?? "") . " ts=" . ($_SERVER["HTTP_X_SMSBRIDGE_TIMESTAMP"] ?? "") . "\n", FILE_APPEND);
-    if (str_starts_with($_SERVER["REQUEST_URI"], "/fail")) { http_response_code(500); }');
+    if (str_starts_with($_SERVER["REQUEST_URI"], "/fail")) { http_response_code(500); }
+    if (str_starts_with($_SERVER["REQUEST_URI"], "/slow")) { sleep(3); }
+    if (str_starts_with($_SERVER["REQUEST_URI"], "/big")) { echo str_repeat("x", 300000); }');
 $sinkPort = $port + 1000;
 $sinkSrv = proc_open([PHP_BINARY, '-S', "127.0.0.1:$sinkPort", "$dir/sink.php"],
     [1 => ['file', '/dev/null', 'a'], 2 => ['file', '/dev/null', 'a']], $pipes2);
@@ -100,6 +103,17 @@ try {
     preg_match('/X-Message-Id: ([0-9a-f]{32})/i', $h, $mm);
     $kid = $mm[1] ?? '';
     check($kid !== '', 'X-Message-Id header');
+    check(val("SELECT kannel_get_at FROM clients WHERE username = 'myapp'") !== null, 'a password in the URL is noted on the client');
+    q("UPDATE clients SET kannel_get_at = NULL WHERE username = 'myapp'");
+    [$c] = http('POST', "$base/cgi-bin/sendsms", null, [], ['username' => 'myapp', 'password' => 'secret-1', 'to' => '+351912345670', 'text' => 'p']);
+    [$c2] = http('POST', "$base/cgi-bin/sendsms", null, ['Authorization: Basic ' . base64_encode('myapp:secret-1')],
+        ['to' => '+351912345670', 'text' => 'b']);
+    [$c3] = http('POST', "$base/cgi-bin/sendsms", null, ['Authorization: Basic ' . base64_encode('myapp:wrong')],
+        ['to' => '+351912345670', 'text' => 'b']);
+    check($c === 202 && $c2 === 202 && $c3 === 403 && val("SELECT kannel_get_at FROM clients WHERE username = 'myapp'") === null,
+        'Kannel by POST, or with HTTP Basic: accepted, nothing noted');
+    q("UPDATE clients SET kannel_get_at = ? WHERE username = 'myapp'", [time()]);
+    q("DELETE FROM messages WHERE to_number = '+351912345670'");
 
     echo "JSON interface\n";
     $auth = ['Authorization: Basic ' . base64_encode('myapp:secret-1')];
@@ -156,11 +170,11 @@ try {
 
     [$c, , $j] = http('POST', "$base/device/v1/next", [], $tok);
     check($j['message']['id'] === $jid, 'next → JSON message');
-    // Do not report: the lease runs out and the message returns to the queue.
+    // Not reported, and the phone asks again: it never got it (the answer was lost), so it is given again.
     sleep(3);
     [$c, , $j] = http('POST', "$base/device/v1/next", [], $tok);
-    check(($j['message']['id'] ?? '') === $jid && (int) val('SELECT attempts FROM messages WHERE uid = ?', [$jid]) === 2,
-        'unreported lease returns to the queue (attempt 2)');
+    check(($j['message']['id'] ?? '') === $jid && (int) val('SELECT attempts FROM messages WHERE uid = ?', [$jid]) === 1,
+        'a phone asking again never got its message: given again, the lost answer not counted as an attempt');
     http('POST', "$base/device/v1/messages/$jid/status", ['status' => 'failed', 'error' => 'RESULT_ERROR_NO_SERVICE'], $tok);
     [$c, , $j] = http('GET', "$base/api/v1/messages/$jid", null, $auth);
     check($j['status'] === 'failed' && $j['error'] === 'RESULT_ERROR_NO_SERVICE', 'JSON status shows failure and error');
@@ -343,6 +357,7 @@ try {
     [$c, $b] = $admin('GET', "$base/admin/history?to=913");
     check(str_contains($b, '1 message ') && str_contains($b, '+351913000000'), 'history filters by number');
     [$c, $b] = $admin('GET', "$base/admin/clients/myapp");
+    check(str_contains($b, 'sends its password in the URL'), 'the client page warns that its password goes in the URL');
     preg_match('/name="csrf" value="([0-9a-f]+)"/', $b, $mm);
     $form = ['csrf' => $mm[1] ?? '', 'action' => 'client_save', 'id' => 1, 'name' => 'MyApp', 'limit_hour' => 10,
         'limit_day' => 100, 'limit_week' => 0, 'limit_month' => 1000, 'min_interval' => 5, 'window_start' => '08:00',
@@ -862,6 +877,26 @@ try {
         'automatic reply: once per number per day, pinned to the phone that received');
     q("UPDATE clients SET auto_reply = '' WHERE id = ?", [$inapp]);
 
+    // A phone shared by two clients that both wrote to the same number.
+    $myappId = (int) val("SELECT id FROM clients WHERE username = 'myapp'");
+    $sent('+351916000020', $inapp);
+    $sent('+351916000020', $myappId);
+    $inbound([$one('sh-1', '+351916000020', 'Which one of you is this?')], $tIn);
+    check($in('sh-1')['kind'] === 'unassigned' && $in('sh-1')['client_id'] === null,
+        'shared phone, both clients wrote to the number: the reply stays unassigned');
+    $inbound([$one('sh-2', '+351916000020', 'STOP')], $tIn);
+    check($in('sh-2')['kind'] === 'opt_out' && $in('sh-2')['client_id'] === null
+        && opted_out($inapp, '+351916000020') && opted_out($myappId, '+351916000020'), 'a STOP from it opts out of both clients');
+    $inbound([$one('sh-3', '+351916000020', 'START')], $tIn);
+    check($in('sh-3')['kind'] === 'unassigned' && opted_out($inapp, '+351916000020') && opted_out($myappId, '+351916000020'),
+        'a START from it opts in to neither');
+    [$c, $b] = $admin('GET', "$base/admin/inbox");
+    check(str_contains($b, 'opted out of myapp, inapp') && str_contains($b, 'one of myapp, inapp'),
+        'the Inbox names the clients the message may belong to');
+    $sent('+351916000021', $myappId);
+    $inbound([$one('sh-4', '+351916000021', 'Fine')], $tIn);
+    check($in('sh-4')['kind'] === 'reply' && (int) $in('sh-4')['client_id'] === $myappId, 'one client only: linked as before');
+
     // Switched off for this phone; private callback addresses.
     q('UPDATE devices SET inbound = 0 WHERE id = ?', [$pIn]);
     [$c, , $j] = $inbound([$one('in-off', '+351916000001', 'x')], $tIn);
@@ -962,6 +997,106 @@ try {
         curl_close($ch);
         return [$code, $body];
     };
+    echo "What clients may queue, callbacks\n";
+    [$c, , $j] = http('POST', "$base/api/v1/messages", ['to' => array_map(fn($i) => '+3519170' . sprintf('%05d', $i), range(1, 101)),
+        'text' => 'x'], $auth);
+    check($c === 400 && str_contains($j['error'] ?? '', 'at most 100'), 'more than max_recipients numbers in one request → 400');
+    $plain = file_get_contents($cfgFile);
+    q('INSERT INTO clients (name, username, password_hash, created_at) VALUES (?, ?, ?, ?)',
+        ['Cap', 'capco', password_hash('cap-pw', PASSWORD_DEFAULT), time()]);
+    file_put_contents($cfgFile, str_replace("'require_https' => false", "'require_https' => false, 'max_queued_per_client' => 2", $plain));
+    $capAuth = ['Authorization: Basic ' . base64_encode('capco:cap-pw')];
+    [$c] = http('POST', "$base/api/v1/messages", ['to' => ['+351917100001', '+351917100002'], 'text' => 'x'], $capAuth);
+    [$c2, , $j] = http('POST', "$base/api/v1/messages", ['to' => '+351917100003', 'text' => 'x'], $capAuth);
+    [$c3, $b] = http('GET', "$base/cgi-bin/sendsms?username=capco&password=cap-pw&to=%2B351917100003&text=x");
+    check($c === 202 && $c2 === 429 && ($j['retry_after'] ?? 0) === 60 && str_contains($j['error'], 'Too many messages waiting')
+        && $c3 === 429 && (int) val("SELECT COUNT(*) FROM messages WHERE to_number LIKE '+3519171%'") === 2,
+        'over max_queued_per_client waiting messages → 429, nothing queued');
+    file_put_contents($cfgFile, $plain);
+    q("DELETE FROM messages WHERE to_number LIKE '+3519171%'");
+    q("UPDATE clients SET active = 0 WHERE username = 'capco'");
+    $t0 = microtime(true);
+    $err = http_call('POST', "http://127.0.0.1:$sinkPort/slow", '', [], $ans, microtime(true) + 1);
+    check($err !== null && microtime(true) - $t0 < 2, 'a slow callback address is given up at the deadline');
+    $err = http_call('GET', "http://127.0.0.1:$sinkPort/big", null, [], $ans);
+    check($err === null && strlen($ans) === 65536, 'a large answer is read only up to 64 KB');
+
+    echo "Uncertain results, idempotency\n";
+    q('INSERT INTO clients (name, username, password_hash, created_at, resend_uncertain) VALUES (?, ?, ?, ?, 1)',
+        ['Resend', 'resendco', password_hash('r-pw', PASSWORD_DEFAULT), time()]);
+    $cRe = (int) db()->lastInsertId();
+    q('INSERT INTO clients (name, username, password_hash, created_at, resend_uncertain) VALUES (?, ?, ?, ?, 0)',
+        ['No dup', 'nodupco', password_hash('n-pw', PASSWORD_DEFAULT), time()]);
+    $cNo = (int) db()->lastInsertId();
+    $dev = row('SELECT * FROM devices WHERE id = ?', [$pIn]);
+    $took = function (int $client, string $to) use ($pIn): string {
+        $uid = enqueue($client, $to, 'x', '', 'json', "http://127.0.0.1:" . $GLOBALS['sinkPort'] . '/u', 0);
+        q("UPDATE messages SET status = 'leased', device_id = ?, lease_until = ?, taken_at = ?, attempts = 1 WHERE uid = ?",
+            [$pIn, time() - 1, time() - 130, $uid]);
+        return $uid;
+    };
+    $st = fn(string $uid) => row('SELECT * FROM messages WHERE uid = ?', [$uid]);
+    $u1 = $took($cRe, '+351918000001');
+    $u2 = $took($cRe, '+351918000002');
+    $u3 = $took($cNo, '+351918000003');
+    housekeeping();
+    check($st($u1)['status'] === 'uncertain' && (int) $st($u1)['device_id'] === $pIn && (int) $st($u1)['lease_until'] > time(),
+        'lease ran out without a report: uncertain, still with its phone, not given to another');
+    check(device_report($dev, $u1, 'sent', '') === null && $st($u1)['status'] === 'sent', 'the phone\'s late report settles it');
+    q("UPDATE messages SET lease_until = ? WHERE status = 'uncertain'", [time() - 1]);
+    housekeeping();
+    check($st($u2)['status'] === 'queued' && $st($u2)['device_id'] === null, 'still silent: sent again for a client that resends');
+    check($st($u3)['status'] === 'failed' && $st($u3)['error'] === UNCERTAIN_ERROR && val('SELECT COUNT(*) FROM callbacks WHERE message_id = ?', [$st($u3)['id']]),
+        'failed (and the client told) for a client that does not resend');
+    $u4 = $took($cRe, '+351918000004');
+    q('UPDATE messages SET lease_until = ? WHERE uid = ?', [time() + 100, $u4]);
+    q('UPDATE devices SET min_interval = 3600, last_lease_at = ? WHERE id = ?', [time(), $pIn]);
+    lease_next(row('SELECT * FROM devices WHERE id = ?', [$pIn]));
+    check($st($u4)['status'] === 'queued' && (int) $st($u4)['attempts'] === 0,
+        'the phone asks for a message while holding one: it never got it, back to the queue');
+    q('UPDATE devices SET min_interval = 0 WHERE id = ?', [$pIn]);
+    q("UPDATE messages SET status = 'failed' WHERE client_id IN (?, ?) AND status = 'queued'", [$cRe, $cNo]);
+    [$c, $b] = $admin('GET', "$base/admin/clients/nodupco");
+    check(str_contains($b, 'name="resend_uncertain"') && str_contains($b, '<option value="0" selected>'), 'the client page has the choice');
+
+    $reAuth = ['Authorization: Basic ' . base64_encode('resendco:r-pw')];
+    $req = ['to' => ['+351918100001', '+351918100002'], 'text' => 'once'];
+    [$c, , $j] = http('POST', "$base/api/v1/messages", $req, array_merge($reAuth, ['Idempotency-Key: order-42']));
+    $n = (int) val("SELECT COUNT(*) FROM messages WHERE to_number LIKE '+3519181%'");
+    [$c2, , $j2, $h2] = http('POST', "$base/api/v1/messages", $req, array_merge($reAuth, ['Idempotency-Key: order-42']));
+    check($c === 202 && $c2 === 202 && $j2 === $j && stripos($h2, 'Idempotent-Replayed: true') !== false && $n === 2
+        && (int) val("SELECT COUNT(*) FROM messages WHERE to_number LIKE '+3519181%'") === 2,
+        'the same request with the same Idempotency-Key: the first answer again, nothing queued twice');
+    [$c] = http('POST', "$base/api/v1/messages", ['to' => '+351918100003', 'text' => 'other'], array_merge($reAuth, ['Idempotency-Key: order-42']));
+    check($c === 409, 'the same key with another request → 409');
+    [$c] = http('POST', "$base/api/v1/messages", $req, array_merge($auth, ['Idempotency-Key: order-42']));
+    check($c === 202 && (int) val("SELECT COUNT(*) FROM messages WHERE to_number LIKE '+3519181%'") === 4, 'keys are per client');
+    [$c] = http('POST', "$base/api/v1/messages", $req, array_merge($reAuth, ['Idempotency-Key: has space']));
+    check($c === 400, 'an invalid key → 400');
+    q("UPDATE messages SET status = 'failed' WHERE to_number LIKE '+3519181%'");
+
+    echo "Health\n";
+    [$c, , $j] = http('GET', "$base/health");
+    [, $b] = $admin('GET', "$base/admin");
+    check($c === 503 && $j['checks']['cron'] === false && $j['checks']['key'] === true && str_contains($b, 'Needs attention')
+        && str_contains($b, 'The cron has never run'), 'cron never run: /health 503, and the dashboard says so');
+    exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(dirname(__DIR__) . '/bin/cron.php'), $o, $rc);
+    [$c, , $j] = http('GET', "$base/health");
+    check($rc === 0 && $j['checks']['cron'] === true && setting('cron_at') !== null, 'the cron leaves its time');
+    $fp = setting('text_key_fingerprint');
+    set_setting('text_key_fingerprint', '0000000000000000');
+    [$c, , $j] = http('GET', "$base/health");
+    [, $b] = $admin('GET', "$base/admin");
+    check($c === 503 && $j['checks']['key'] === false && str_contains($b, 'not the one the stored text was written with'),
+        'another encryption key than the text was written with is noticed');
+    set_setting('text_key_fingerprint', (string) $fp);
+    q("UPDATE messages SET created_at = ? WHERE status = 'queued' AND client_id = 0", [time()]);
+    q("UPDATE devices SET last_seen_at = ?, active = 1, paused = 0 WHERE id = ?", [time(), $pIn]);
+    q("UPDATE messages SET status = 'failed' WHERE status = 'queued' AND created_at < ?", [time() - 900]);
+    [$c, , $j] = http('GET', "$base/health");
+    check($c === 200 && $j === ['ok' => true, 'checks' => ['cron' => true, 'phones' => true, 'queue' => true, 'key' => true]],
+        'all well → 200, only true/false per check');
+
     echo "HTTPS required\n";
     $plain = file_get_contents($cfgFile);
     file_put_contents($cfgFile, str_replace("'require_https' => false", "'require_https' => true", $plain));
@@ -985,6 +1120,8 @@ try {
     }
     [$c, $b] = $login($adminPw);
     check($c === 429 && str_contains($b, 'Too many failed attempts'), '5 wrong admin passwords lock the sign-in');
+    $log = (string) @file_get_contents("$dir/server.log");
+    check(!preg_match('/PHP (Warning|Notice|Deprecated|Fatal)/', $log), 'no PHP warnings in the server log');
 } finally {
     proc_terminate($srv);
     proc_terminate($sinkSrv);

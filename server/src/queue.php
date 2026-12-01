@@ -7,6 +7,9 @@ namespace SmsBridge;
 
 const FINAL_STATES = ['sent', 'delivered', 'undelivered', 'failed', 'expired'];
 
+// Error of a message failed because its phone went silent after taking it, for a client that does not resend.
+const UNCERTAIN_ERROR = 'the phone took it and went silent; not sent again, to avoid a duplicate (it may have gone out)';
+
 // Error of a queued message whose recipient opted out of its client's messages before it went.
 const OPTED_OUT_ERROR = 'recipient opted out (sent STOP); not sent';
 
@@ -28,17 +31,42 @@ function enqueue(int $clientId, string $to, string $text, string $sender, string
     return $uid;
 }
 
-/** Returns leases that ran out to the queue, and expires messages that waited longer than their client allows. */
+/**
+ * Refusal when $adding more messages would put the client over max_queued_per_client waiting messages (so a
+ * client, or someone with its password, cannot fill the queue faster than the phones send). Null = room.
+ */
+function queue_full_error(int $clientId, int $adding): ?string
+{
+    $max = (int) config()['max_queued_per_client'];
+    if ($max <= 0) {
+        return null;
+    }
+    $waiting = (int) val("SELECT COUNT(*) FROM messages WHERE client_id = ? AND status = 'queued'", [$clientId]);
+    return $waiting + $adding > $max
+        ? "Too many messages waiting: $waiting queued for this client, at most $max; nothing was queued, try again later" : null;
+}
+
+/**
+ * Leases that ran out: the phone took the message and has not reported, so it may have sent it. The message
+ * becomes "uncertain" and waits uncertain_seconds for that phone (a late report settles it; if the phone asks
+ * for a message instead, it never had it — see lease_next). Then the client's choice: queued again (a
+ * duplicate is possible) or failed. Also expires messages that waited longer than their client allows.
+ */
 function housekeeping(): void
 {
     $cfg = config();
     $now = time();
-    foreach (q("SELECT * FROM messages WHERE status = 'leased' AND lease_until < ?", [$now])->fetchAll() as $m) {
-        if ((int) $m['attempts'] >= $cfg['max_attempts']) {
+    q("UPDATE messages SET status = 'uncertain', lease_until = ? WHERE status = 'leased' AND lease_until < ?",
+        [$now + (int) $cfg['uncertain_seconds'], $now]);
+    foreach (q("SELECT m.*, c.resend_uncertain FROM messages m LEFT JOIN clients c ON c.id = m.client_id
+                WHERE m.status = 'uncertain' AND m.lease_until < ?", [$now])->fetchAll() as $m) {
+        if ($m['resend_uncertain'] !== null && !(int) $m['resend_uncertain']) {
+            set_status($m, 'failed', UNCERTAIN_ERROR);
+        } elseif ((int) $m['attempts'] >= $cfg['max_attempts']) {
             set_status($m, 'failed', 'no report from the phone');
         } else {
             q("UPDATE messages SET status = 'queued', device_id = NULL, lease_until = NULL
-               WHERE id = ? AND status = 'leased'", [$m['id']]);
+               WHERE id = ? AND status = 'uncertain'", [$m['id']]);
         }
     }
     foreach (q("SELECT m.* FROM messages m JOIN clients c ON c.id = m.client_id
@@ -60,7 +88,7 @@ function housekeeping(): void
 const LIMIT_WINDOWS = ['limit_hour' => 3600, 'limit_day' => 86400, 'limit_week' => 604800, 'limit_month' => 2592000];
 
 /** Messages that count towards a limit: handed to a phone, sent or delivered (failures do not count). */
-const COUNTED_STATES = "('leased', 'sent', 'delivered', 'undelivered')";
+const COUNTED_STATES = "('leased', 'uncertain', 'sent', 'delivered', 'undelivered')";
 
 /**
  * SMS used in each window by a client ($col = client_id) or a phone ($col = device_id).
@@ -211,6 +239,12 @@ function lease_next(array $device): array
     $now = time();
     $poll = (int) $cfg['poll_seconds'];
 
+    // A phone asks for a message only after reporting the one it had (docs/protocol.md §3): one still
+    // leased to it, or uncertain, never reached it (the answer was lost). Back to the queue; not an attempt.
+    q("UPDATE messages SET status = 'queued', device_id = NULL, lease_until = NULL,
+       attempts = CASE WHEN attempts > 0 THEN attempts - 1 ELSE 0 END
+       WHERE device_id = ? AND status IN ('leased', 'uncertain')", [$device['id']]);
+
     $wait = limit_wait('device_id', $device, $device['last_lease_at'] === null ? null : (int) $device['last_lease_at'], $now);
     if ($wait > 0) {
         // Ask again within a minute at most, so a raised limit takes effect soon.
@@ -340,6 +374,8 @@ function device_report(array $device, string $uid, string $status, string $error
     }
     $allowed = [
         'leased' => ['sent', 'failed', 'delivered', 'undelivered'],
+        // A late report from the phone that went silent: what it says is what happened.
+        'uncertain' => ['sent', 'failed', 'delivered', 'undelivered'],
         'sent' => ['delivered', 'undelivered'],
         // A late report after the lease ran out: the phone did act on it.
         'queued' => ['sent', 'failed'],
@@ -415,14 +451,46 @@ function queue_callback(array $m, string $status, string $error, int $now): void
     }
 }
 
-/** Calls the due status callbacks. Retries 10 times, from 30 s up to about 4 hours apart. */
-function run_callbacks(int $limit = 50): int
+/**
+ * What needs the administrator: [check => problem or null] for the cron, the phones, the queue and the
+ * encryption key. Shown on the dashboard; /health answers 503 when any is a problem.
+ */
+function health_checks(): array
+{
+    $cfg = config();
+    $now = time();
+    $cron = setting('cron_at');
+    $online = (int) val('SELECT COUNT(*) FROM devices WHERE active = 1 AND paused = 0 AND last_seen_at >= ?',
+        [$now - max(60, 6 * (int) $cfg['poll_seconds'])]);
+    // Waiting messages of active clients (and the admin's): those of a suspended client wait on purpose.
+    $oldest = val("SELECT MIN(m.created_at) FROM messages m LEFT JOIN clients c ON c.id = m.client_id
+                   WHERE m.status = 'queued' AND (m.client_id = 0 OR c.active = 1)");
+    $cronLate = (int) $cfg['alert_cron_minutes'] * 60;
+    $queueLate = (int) $cfg['alert_queue_minutes'] * 60;
+    return [
+        'cron' => $cron === null ? 'The cron has never run: without it, old data is never deleted (see README, Cron).'
+            : ($now - (int) $cron > $cronLate ? 'The cron has not run for ' . intdiv($now - (int) $cron, 60) . ' min.' : null),
+        'phones' => $online === 0 ? 'No phone is online and taking messages: queued messages wait.' : null,
+        'queue' => $oldest !== null && $now - (int) $oldest > $queueLate
+            ? 'The oldest queued message has waited ' . intdiv($now - (int) $oldest, 60) . ' min.' : null,
+        'key' => key_problem(),
+    ];
+}
+
+/**
+ * Calls the due status callbacks. Retries 10 times, from 30 s up to about 4 hours apart.
+ * $deadline (microtime): stop there, so a slow callback address cannot hold a web request for long.
+ */
+function run_callbacks(int $limit = 50, ?float $deadline = null): int
 {
     $done = 0;
     $now = time();
     foreach (q('SELECT * FROM callbacks WHERE done = 0 AND next_at <= ? ORDER BY id LIMIT ' . $limit,
         [$now])->fetchAll() as $cb) {
-        $error = http_call($cb['method'], $cb['url'], $cb['body']);
+        if ($deadline !== null && $deadline - microtime(true) < 0.5) {
+            break;
+        }
+        $error = http_call($cb['method'], $cb['url'], $cb['body'], [], $ignored, $deadline);
         $attempts = (int) $cb['attempts'] + 1;
         if ($error === null) {
             q('UPDATE callbacks SET done = 1, attempts = ?, last_error = ? WHERE id = ?', [$attempts, '', $cb['id']]);
@@ -469,19 +537,31 @@ function url_check(string $url, ?bool $allowPrivate = null): array
     return [null, $host . ':' . $port . ':' . (str_contains($ips[0], ':') ? '[' . $ips[0] . ']' : $ips[0])];
 }
 
-/** Returns null on a 2xx answer, else the error. [$answer] gets the response body (first 64 KB). */
-function http_call(string $method, string $url, ?string $body, array $headers = [], ?string &$answer = null): ?string
+/**
+ * Returns null on a 2xx answer, else the error. [$answer] gets the response body: only the first 64 KB are
+ * read, the transfer stops there. The call ends by callback_timeout, or earlier at $deadline (microtime).
+ */
+function http_call(string $method, string $url, ?string $body, array $headers = [], ?string &$answer = null,
+                   ?float $deadline = null): ?string
 {
     [$refused, $resolve] = url_check($url);
     if ($refused !== null) {
         return $refused;
     }
     $ch = curl_init($url);
-    $timeout = config()['callback_timeout'];
+    $ms = (int) (config()['callback_timeout'] * 1000);
+    if ($deadline !== null) {
+        $ms = max(500, min($ms, (int) (($deadline - microtime(true)) * 1000)));
+    }
+    $answer = '';
     curl_setopt_array($ch, [
-        CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_TIMEOUT => $timeout,
-        CURLOPT_CONNECTTIMEOUT => $timeout,
+        CURLOPT_WRITEFUNCTION => function ($ch, string $chunk) use (&$answer): int {
+            $answer .= $chunk;
+            // Returning less than was given stops the transfer (the status code is already known).
+            return strlen($answer) > 65536 ? 0 : strlen($chunk);
+        },
+        CURLOPT_TIMEOUT_MS => $ms,
+        CURLOPT_CONNECTTIMEOUT_MS => $ms,
         CURLOPT_FOLLOWLOCATION => false,
         CURLOPT_PROTOCOLS => CURLPROTO_HTTP | CURLPROTO_HTTPS,
         CURLOPT_USERAGENT => 'lg-smsbridge/' . VERSION,
@@ -497,14 +577,16 @@ function http_call(string $method, string $url, ?string $body, array $headers = 
     if ($headers) {
         curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
     }
-    $answer = substr((string) curl_exec($ch), 0, 65536);
+    curl_exec($ch);
+    $answer = substr($answer, 0, 65536);
     $code = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
     $err = curl_error($ch);
     curl_close($ch);
     if ($code >= 200 && $code < 300) {
         return null;
     }
-    return $err !== '' ? $err : "HTTP $code";
+    // A body cut at 64 KB is a curl write error: the status code is what counts.
+    return $code > 0 ? "HTTP $code" : ($err !== '' ? $err : 'no answer');
 }
 
 /** Erases old data (run by cron). */
@@ -532,5 +614,6 @@ function purge(): void
     q("DELETE FROM callbacks WHERE message_id IN (SELECT id FROM messages WHERE client_id NOT IN ($known) AND created_at < ?)", [$cutoff]);
     q("DELETE FROM messages WHERE client_id NOT IN ($known) AND created_at < ?", [$cutoff]);
     q('DELETE FROM pairing_codes WHERE expires_at < ?', [time()]);
+    q('DELETE FROM idempotency WHERE created_at < ?', [time() - 86400]);
     q('DELETE FROM auth_failures WHERE at < ?', [time() - 86400]);
 }

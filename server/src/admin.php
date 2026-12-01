@@ -5,7 +5,7 @@ declare(strict_types=1);
 
 namespace SmsBridge;
 
-const STATUS_LABELS = ['queued' => 'queued', 'leased' => 'on phone', 'sent' => 'sent', 'delivered' => 'delivered',
+const STATUS_LABELS = ['queued' => 'queued', 'leased' => 'on phone', 'uncertain' => 'uncertain', 'sent' => 'sent', 'delivered' => 'delivered',
     'undelivered' => 'not delivered', 'failed' => 'failed', 'expired' => 'expired'];
 
 const LIMIT_LABELS = ['limit_hour' => ['1 hour', '/h'], 'limit_day' => ['1 day', '/day'],
@@ -363,6 +363,9 @@ function posted_limits(bool $withTtl): array
             return [[], 'The message lifetime must be from 0 to 525600 minutes.'];
         }
         $v['ttl_seconds'] = $ttl * 60;
+        if (isset($_POST['resend_uncertain'])) {
+            $v['resend_uncertain'] = $_POST['resend_uncertain'] === '0' ? 0 : 1;
+        }
     }
     return [$v, null];
 }
@@ -391,11 +394,11 @@ function admin_action(string $self, string $action): ?array
             // Back to the phone's page at its current address: the page may hold an old one (alias changed since).
             return ($d = row('SELECT * FROM devices WHERE id = ?', [$id])) ? ['', '', device_url($self, $d)] : null;
         case 'device_delete':
-            foreach (q("SELECT * FROM messages WHERE pin_device_id = ? AND status IN ('queued', 'leased')", [$id])->fetchAll() as $m) {
+            foreach (q("SELECT * FROM messages WHERE pin_device_id = ? AND status IN ('queued', 'leased', 'uncertain')", [$id])->fetchAll() as $m) {
                 set_status($m, 'failed', 'phone removed');
             }
             q("UPDATE messages SET status = 'queued', device_id = NULL, lease_until = NULL
-               WHERE device_id = ? AND status = 'leased'", [$id]);
+               WHERE device_id = ? AND status IN ('leased', 'uncertain')", [$id]);
             q('DELETE FROM devices WHERE id = ?', [$id]);
             q('DELETE FROM client_devices WHERE device_id = ?', [$id]);
             return ['ok', 'Phone removed.', $self];
@@ -495,7 +498,7 @@ function admin_action(string $self, string $action): ?array
             if ($c === null) {
                 return ['err', 'Client not found.', $self];
             }
-            foreach (q("SELECT * FROM messages WHERE client_id = ? AND status IN ('queued', 'leased')", [$id])->fetchAll() as $m) {
+            foreach (q("SELECT * FROM messages WHERE client_id = ? AND status IN ('queued', 'leased', 'uncertain')", [$id])->fetchAll() as $m) {
                 set_status($m, 'failed', 'client deleted');
             }
             q('DELETE FROM clients WHERE id = ?', [$id]);
@@ -591,7 +594,7 @@ function admin_action(string $self, string $action): ?array
             q("DELETE FROM inbound_messages WHERE id = ? AND kind IN ('unassigned', 'sim')", [$id]);
             return null;
         case 'cancel':
-            $m = row("SELECT * FROM messages WHERE id = ? AND status IN ('queued', 'leased')", [$id]);
+            $m = row("SELECT * FROM messages WHERE id = ? AND status IN ('queued', 'leased', 'uncertain')", [$id]);
             if ($m !== null) {
                 set_status($m, 'failed', 'cancelled by the administrator');
             }
@@ -732,6 +735,12 @@ function limit_fields(array $r, string $col, bool $withTtl): string
     if ($withTtl) {
         $html .= '<label>Message lifetime (minutes)<input type="number" min="0" name="ttl_minutes" value="'
             . intdiv((int) $r['ttl_seconds'], 60) . '"><small>queued longer than this → expired; 0 = never</small></label>';
+        $resend = (int) ($r['resend_uncertain'] ?? 1);
+        $html .= '<label>Phone silent after taking a message<select name="resend_uncertain">'
+            . '<option value="1"' . ($resend ? ' selected' : '') . '>send it again</option>'
+            . '<option value="0"' . ($resend ? '' : ' selected') . '>do not send it again</option></select>'
+            . '<small>after ' . duration((int) config()['uncertain_seconds']) . ' without its report: sending again may '
+            . 'deliver it twice; not sending may lose it</small></label>';
     }
     return $html . '</div><p class="muted">Limits count SMS parts: a message split in 3 parts counts as 3. '
         . 'When a limit is reached, messages stay queued until it allows them again.</p>';
@@ -746,7 +755,8 @@ function dashboard(string $self, ?array $flash): string
         . flash_html($flash);
     $live = live_parts($self);
 
-    $html .= '<section class="stats" data-live="stats">' . $live['stats'] . '</section>';
+    $html .= '<div data-live="alerts">' . $live['alerts'] . '</div>'
+        . '<section class="stats" data-live="stats">' . $live['stats'] . '</section>';
 
     // Phones
     $mode = distribution_mode();
@@ -870,6 +880,8 @@ function stats_html(string $self, ?array $client = null, ?array $device = null, 
     foreach (q('SELECT status, COUNT(*) AS n FROM messages' . $where . ' GROUP BY status', $params)->fetchAll() as $r) {
         $counts[$r['status']] = (int) $r['n'];
     }
+    // Uncertain ones are still with a phone, as far as anyone knows.
+    $counts['leased'] = ($counts['leased'] ?? 0) + ($counts['uncertain'] ?? 0);
     $html = '';
     foreach (['queued' => 'Queued', 'leased' => 'On phone', 'sent' => 'Sent', 'delivered' => 'Delivered',
                  'failed' => 'Failed', 'expired' => 'Expired'] as $k => $label) {
@@ -934,7 +946,10 @@ function live_parts(string $self): array
                LEFT JOIN clients c ON c.id = m.client_id LEFT JOIN devices d ON d.id = m.device_id
                ORDER BY m.id DESC LIMIT 20')->fetchAll();
 
+    $problems = array_filter(health_checks());
     return [
+        'alerts' => $problems ? '<section class="card alerts" role="alert"><h2>Needs attention</h2><ul><li>'
+            . implode('</li><li>', array_map('SmsBridge\h', $problems)) . '</li></ul></section>' : '',
         'stats' => $stats,
         'clients_sum' => $nClients . ($nClients === 1 ? ' client' : ' clients'),
         'clients' => $clients,
@@ -1145,7 +1160,7 @@ function client_page(string $self, array $c, ?array $flash): string
     return '<header><h1>' . brand_mark() . 'LG-smsBridge</h1><a href="' . h($self) . '">← Dashboard</a></header>' . flash_html($flash)
         . '<section class="stats" data-live="stats" aria-label="Messages of this client">' . stats_html($self, $c) . '</section>'
         . edit_cards($self, 'client_save', (int) $c['id'], client_url($self, $c), [
-            ['client.main', '<h2>Client: ' . h($c['name']) . '</h2>'
+            ['client.main', '<h2>Client: ' . h($c['name']) . '</h2>' . kannel_get_warning($c, false)
             . '<div class="fields three"><label>Name<input name="name" value="' . h($c['name']) . '" required></label>'
             // The buttons belong to their own forms below (form="…"): this card is inside the autosave form.
             . '<div class="field"><label for="c-user">Username</label><div class="withbtn"><input id="c-user" value="'
@@ -1260,7 +1275,7 @@ function messages_table(string $self, array $rows, bool $full, bool $portal = fa
                 . '</td>' : '')
             . ($showText ? '<td class="intext">' . (($t = unseal($m['text'])) !== null ? h($t) : '<i class="muted">—</i>') . '</td>' : '')
             . '<td class="errtxt">' . error_cell((string) $m['error']) . '</td>' . ($portal ? '' : '<td>'
-            . (in_array($m['status'], ['queued', 'leased'], true) ? form($self, 'cancel', 'Cancel', ['id' => $m['id']], 'link') : '')
+            . (in_array($m['status'], ['queued', 'leased', 'uncertain'], true) ? form($self, 'cancel', 'Cancel', ['id' => $m['id']], 'link') : '')
             . '</td>') . '</tr>';
     }
     return $html . '</table></div>';
@@ -1423,7 +1438,7 @@ function page(string $title, string $body): void
         . '.stats b{display:block;font-size:22px}.stats span{color:var(--mut);font-size:13px}'
         . '.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}.dot.on{background:var(--ok)}.dot.off{background:#c4c9d2}'
         . '.st{padding:2px 8px;border-radius:10px;font-size:12px;background:#eef0f3;white-space:nowrap}.st.delivered,.st.sent{background:#e7f6ec;color:var(--ok)}'
-        . '.st.paused{background:#fff1dc;color:#8a4b00}.st.failed,.st.expired,.st.undelivered{background:#fdecea;color:var(--err)}.st.leased{background:#e8eefc;color:var(--ac)}'
+        . '.st.paused{background:#fff1dc;color:#8a4b00}.st.failed,.st.expired,.st.undelivered{background:#fdecea;color:var(--err)}.st.leased{background:#e8eefc;color:var(--ac)}.st.uncertain{background:#fff1dc;color:#8a4b00}.alerts{border-left:4px solid var(--err)}.alerts h2{color:var(--err)}'
         . '.head{display:flex;justify-content:space-between;align-items:baseline}.head h2{margin-bottom:12px}'
         . 'td.intext{min-width:16ch;overflow-wrap:anywhere}mark{background:#fff1a8;padding:0 2px;border-radius:3px}'
         . 'label.check{display:flex;flex-direction:row;align-items:center;gap:8px;margin-bottom:4px}label.check input{height:auto}'
@@ -1661,6 +1676,21 @@ function portal_history(string $self, array $c): array
     return [$filters, $table, $query + ($page > 1 ? ['page' => $page] : [])];
 }
 
+/**
+ * The client sent its password in the URL (Kannel GET) in the last 30 days: logs of the web server or of a
+ * proxy may keep it. '' otherwise.
+ */
+function kannel_get_warning(array $c, bool $portal): string
+{
+    $at = $c['kannel_get_at'] ?? null;
+    if ($at === null || (int) $at < time() - 30 * 86400) {
+        return '';
+    }
+    return '<p class="warn">' . ($portal ? 'Your application' : 'This client') . ' sends its password in the URL '
+        . '(Kannel interface with <code>GET</code>, last ' . h(when($at)) . '), where web server logs may keep it. '
+        . 'Send the same parameters with <code>POST</code>, or the username and password with HTTP Basic.</p>';
+}
+
 /** What a client needs to set up its application: addresses, username, limits. The password is never shown. */
 function portal_settings(string $self, array $c): string
 {
@@ -1674,6 +1704,7 @@ function portal_settings(string $self, array $c): string
     return '<section class="card" id="settings"><details class="fold" data-fold="portal.settings" open><summary><h2>Gateway settings</h2></summary>'
         . '<p class="muted">What your application needs to send SMS through this gateway. The '
         . '<a href="' . h(substr($self, 0, -strlen('/admin')) . '/docs') . '">integration guide</a> has examples in several languages.</p>'
+        . kannel_get_warning($c, true)
         . '<div class="tw"><table class="settings">'
         . $row('Server address', $url)
         . $row('Username', $c['username'])
@@ -1681,7 +1712,8 @@ function portal_settings(string $self, array $c): string
         . $row('JSON API', $url . '/api/v1/messages', '<code>POST</code> with HTTP Basic authentication; the answer has the message id')
         . $row('Message status', $url . '/api/v1/messages/{id}', '<code>GET</code>, or give a <code>callback_url</code> when sending')
         . $row('Kannel interface', $url . '/cgi-bin/sendsms', '<code>username</code>, <code>password</code>, <code>to</code>, '
-            . '<code>text</code> — send them with <code>POST</code>; <code>dlr-url</code> for delivery reports')
+            . '<code>text</code> — send them with <code>POST</code> (or the username and password with HTTP Basic); '
+            . '<code>dlr-url</code> for delivery reports')
         . $row('Numbers', $dcc !== '' ? "Without + or 00, a number gets +$dcc in front." : 'Use the international format: + and the country code first.', '', false)
         . $row('Text', 'Up to ' . (int) $cfg['max_text_length'] . ' characters; long texts go as several SMS.', '', false)
         . $row('Your limits', limits_summary($c, false), 'set by the administrator; messages over a limit wait in the queue', false)
@@ -1703,7 +1735,7 @@ function portal_settings(string $self, array $c): string
 }
 
 /** Status groups of the client's history, as its indicators count them. */
-const PORTAL_GROUPS = ['waiting' => ['waiting (queued or on phone)', ['queued', 'leased']],
+const PORTAL_GROUPS = ['waiting' => ['waiting (queued or on phone)', ['queued', 'leased', 'uncertain']],
     'problem' => ['not delivered (failed, expired or not delivered)', ['failed', 'expired', 'undelivered']]];
 
 /**

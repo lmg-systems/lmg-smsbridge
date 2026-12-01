@@ -63,6 +63,9 @@ function validate_send(array $receivers, string $text): array
     if (!$receivers) {
         return [[], 'Missing receiver number'];
     }
+    if (count($receivers) > ($max = (int) config()['max_recipients'])) {
+        return [[], "Too many receivers: at most $max per request"];
+    }
     if (trim($text) === '') {
         return [[], 'Missing text'];
     }
@@ -91,10 +94,17 @@ function opt_out_error(array $numbers): string
 function kannel_sendsms(): void
 {
     $p = $_POST + $_GET;
-    $client = check_client((string) ($p['username'] ?? $p['user'] ?? ''), (string) ($p['password'] ?? $p['pass'] ?? ''));
+    $user = $p['username'] ?? $p['user'] ?? null;
+    // The credentials: username/password parameters (Kannel), or HTTP Basic, which keeps them out of the URL.
+    $basic = $user === null && (authorization() !== '' || isset($_SERVER['PHP_AUTH_USER']));
+    $client = $basic ? basic_client() : check_client((string) $user, (string) ($p['password'] ?? $p['pass'] ?? ''));
     if ($client === null) {
         text_response(403, 'Authorization failed for sendsms');
         return;
+    }
+    if (isset($_GET['password']) || isset($_GET['pass'])) {
+        // The password went in the URL, where web server and proxy logs may keep it: shown on the client's page.
+        q('UPDATE clients SET kannel_get_at = ? WHERE id = ?', [time(), $client['id']]);
     }
     $text = (string) ($p['text'] ?? '');
     if (($p['charset'] ?? '') !== '' && strcasecmp((string) $p['charset'], 'UTF-8') !== 0) {
@@ -115,6 +125,10 @@ function kannel_sendsms(): void
         text_response(400, opt_out_error($stopped));
         return;
     }
+    if (($full = queue_full_error((int) $client['id'], count($numbers))) !== null) {
+        text_response(429, $full, ['Retry-After: 60']);
+        return;
+    }
     $ids = [];
     foreach ($numbers as $n) {
         $ids[] = enqueue((int) $client['id'], $n, $text, (string) ($p['from'] ?? ''), 'kannel', $dlrUrl, $mask);
@@ -133,6 +147,22 @@ function api_send(): void
         return;
     }
     $b = json_body();
+    // Idempotency-Key: a request sent again with the same key (after a timeout, say) gets the first answer
+    // back and queues nothing more. Kept 24 hours.
+    $key = trim((string) ($_SERVER['HTTP_IDEMPOTENCY_KEY'] ?? ''));
+    $hash = hash('sha256', json_encode($b, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+    if ($key !== '') {
+        if (!preg_match('/^[\x21-\x7e]{1,64}$/', $key)) {
+            json_response(400, ['error' => 'Invalid Idempotency-Key: 1 to 64 visible ASCII characters']);
+            return;
+        }
+        $seen = row('SELECT * FROM idempotency WHERE client_id = ? AND idem_key = ? AND created_at > ?',
+            [$client['id'], $key, time() - 86400]);
+        if ($seen !== null) {
+            idempotent_replay($seen, $hash);
+            return;
+        }
+    }
     $to = $b['to'] ?? [];
     $to = is_array($to) ? $to : [$to];
     [$numbers, $error] = validate_send($to, (string) ($b['text'] ?? ''));
@@ -149,12 +179,53 @@ function api_send(): void
         json_response(400, ['error' => opt_out_error($stopped), 'opted_out' => $stopped]);
         return;
     }
+    if (($full = queue_full_error((int) $client['id'], count($numbers))) !== null) {
+        header('Retry-After: 60');
+        json_response(429, ['error' => $full, 'retry_after' => 60]);
+        return;
+    }
     $out = [];
-    foreach ($numbers as $n) {
-        $id = enqueue((int) $client['id'], $n, (string) $b['text'], (string) ($b['from'] ?? ''), 'json', $callback, 0);
-        $out[] = ['id' => $id, 'to' => $n, 'status' => 'queued'];
+    db()->beginTransaction();
+    try {
+        if ($key !== '') {
+            // An expired row with this key goes; a request with the same key arriving at the same moment
+            // waits here for this one (or fails on the key) and then gets its answer.
+            q('DELETE FROM idempotency WHERE client_id = ? AND idem_key = ? AND created_at <= ?', [$client['id'], $key, time() - 86400]);
+            q('INSERT INTO idempotency (client_id, idem_key, request_hash, response, created_at) VALUES (?, ?, ?, NULL, ?)',
+                [$client['id'], $key, $hash, time()]);
+        }
+        foreach ($numbers as $n) {
+            $id = enqueue((int) $client['id'], $n, (string) $b['text'], (string) ($b['from'] ?? ''), 'json', $callback, 0);
+            $out[] = ['id' => $id, 'to' => $n, 'status' => 'queued'];
+        }
+        if ($key !== '') {
+            q('UPDATE idempotency SET response = ? WHERE client_id = ? AND idem_key = ?',
+                [json_encode(['messages' => $out], JSON_UNESCAPED_SLASHES), $client['id'], $key]);
+        }
+        db()->commit();
+    } catch (\PDOException $e) {
+        db()->rollBack();
+        $seen = $key !== '' ? row('SELECT * FROM idempotency WHERE client_id = ? AND idem_key = ?', [$client['id'], $key]) : null;
+        if ($seen === null) {
+            throw $e;
+        }
+        idempotent_replay($seen, $hash);
+        return;
     }
     json_response(202, ['messages' => $out]);
+}
+
+/** Answers a request whose Idempotency-Key was already used: the first answer, or 409 if the request differs. */
+function idempotent_replay(array $seen, string $hash): void
+{
+    if (!hash_equals($seen['request_hash'], $hash)) {
+        json_response(409, ['error' => 'Idempotency-Key already used for a different request']);
+    } elseif ($seen['response'] === null) {
+        json_response(409, ['error' => 'A request with this Idempotency-Key is still being processed']);
+    } else {
+        header('Idempotent-Replayed: true');
+        json_response(202, json_decode($seen['response'], true));
+    }
 }
 
 function api_status(string $uid): void

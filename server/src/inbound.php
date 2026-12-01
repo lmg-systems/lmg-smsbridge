@@ -80,6 +80,17 @@ function add_opt_out(int $clientId, string $number, string $source, int $now): v
     }
 }
 
+/**
+ * The clients a message from $number to this phone may be answering: those with a message sent to that
+ * number by that phone within inbound_link_days before $at (the administrator's own messages not counted).
+ */
+function link_candidates(int $deviceId, string $number, int $at): array
+{
+    return array_map('intval', array_column(q("SELECT DISTINCT client_id FROM messages WHERE to_number = ? AND device_id = ?
+        AND status IN ('sent', 'delivered', 'undelivered') AND client_id > 0 AND sent_at >= ? AND sent_at <= ? ORDER BY client_id",
+        [$number, $deviceId, $at - (int) config()['inbound_link_days'] * 86400, $at])->fetchAll(), 'client_id'));
+}
+
 /** "+351912345678" → "+35191•••••78", for lists. */
 function mask_number(string $n): string
 {
@@ -109,6 +120,7 @@ function store_inbound(array $device, array $in): ?int
     $client = null;
     $reply = null;
     $kind = 'sim';
+    $shared = [];
     if ($isNumber) {
         // Only messages that really went out: the person cannot be answering one they never got.
         $reply = row("SELECT * FROM messages WHERE to_number = ? AND device_id = ? AND status IN ('sent', 'delivered', 'undelivered')
@@ -116,8 +128,17 @@ function store_inbound(array $device, array $in): ?int
             [$sender, $device['id'], $now - (int) $cfg['inbound_link_days'] * 86400]);
         $client = $reply && (int) $reply['client_id'] > 0 ? row('SELECT * FROM clients WHERE id = ?', [$reply['client_id']]) : null;
         $word = keyword_of($text);
-        $kind = $client === null ? 'unassigned'
-            : (in_keywords($word, $cfg['optout_keywords']) ? 'opt_out' : (in_keywords($word, $cfg['optin_keywords']) ? 'opt_in' : 'reply'));
+        $optOut = in_keywords($word, $cfg['optout_keywords']);
+        // A phone shared by clients that both wrote to this number: the reply cannot be told apart. It stays
+        // unassigned (the administrator can assign it); a STOP is applied to every one of them, a START to none.
+        $shared = link_candidates((int) $device['id'], $sender, $now);
+        if (count($shared) > 1) {
+            $client = null;
+            $kind = $optOut ? 'opt_out' : 'unassigned';
+        } else {
+            $kind = $client === null ? 'unassigned'
+                : ($optOut ? 'opt_out' : (in_keywords($word, $cfg['optin_keywords']) ? 'opt_in' : 'reply'));
+        }
     }
     q('INSERT INTO inbound_messages (uid, device_id, sim, sender, sender_raw, text, parts, received_at, created_at, kind,
         client_id, in_reply_to, delivery_status, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -125,6 +146,11 @@ function store_inbound(array $device, array $in): ?int
             $received, $now, $kind, $client['id'] ?? null, $client ? $reply['uid'] : null, 'none', null]);
     $id = (int) db()->lastInsertId();
 
+    if ($kind === 'opt_out' && $client === null) {
+        foreach ($shared as $clientId) {
+            add_opt_out($clientId, $sender, 'keyword', $now);
+        }
+    }
     if ($client !== null) {
         if ($kind === 'opt_out') {
             add_opt_out((int) $client['id'], $sender, 'keyword', $now);
@@ -183,7 +209,7 @@ function inbound_payload(array $m): array
 }
 
 /** Pushes the due messages to their clients. Returns how many were delivered. */
-function run_inbound(int $limit = 50): int
+function run_inbound(int $limit = 50, ?float $deadline = null): int
 {
     $done = 0;
     $now = time();
@@ -191,7 +217,10 @@ function run_inbound(int $limit = 50): int
                 JOIN clients c ON c.id = i.client_id
                 WHERE i.delivery_status IN ('pending', 'retrying') AND i.next_attempt_at <= ? ORDER BY i.id LIMIT " . $limit,
         [$now])->fetchAll() as $m) {
-        $error = push_inbound($m);
+        if ($deadline !== null && $deadline - microtime(true) < 0.5) {
+            break;
+        }
+        $error = push_inbound($m, $deadline);
         $attempts = (int) $m['attempts'] + 1;
         if ($error === null) {
             q("UPDATE inbound_messages SET delivery_status = 'delivered', attempts = ?, last_error = '', next_attempt_at = NULL,
@@ -213,7 +242,7 @@ function run_inbound(int $limit = 50): int
 }
 
 /** One delivery attempt to the client's webhook and/or Kannel-style URL. Null = done. */
-function push_inbound(array $m): ?string
+function push_inbound(array $m, ?float $deadline = null): ?string
 {
     if ($m['in_webhook_url'] !== '') {
         $body = json_encode(inbound_payload($m), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
@@ -222,7 +251,7 @@ function push_inbound(array $m): ?string
         if ($m['in_webhook_secret'] !== '') {
             $headers[] = 'X-Smsbridge-Signature: sha256=' . hash_hmac('sha256', $ts . '.' . $body, $m['in_webhook_secret']);
         }
-        if (($error = http_call('POST', $m['in_webhook_url'], $body, $headers)) !== null) {
+        if (($error = http_call('POST', $m['in_webhook_url'], $body, $headers, $ignored, $deadline)) !== null) {
             return 'webhook: ' . $error;
         }
     }
@@ -242,7 +271,7 @@ function push_inbound(array $m): ?string
             '%i' => $m['uid'],
             '%y' => $m['kind'],
         ]);
-        if (($error = http_call('GET', $url, null)) !== null) {
+        if (($error = http_call('GET', $url, null, [], $ignored, $deadline)) !== null) {
             return 'Kannel URL: ' . $error;
         }
     }

@@ -20,8 +20,8 @@ that support "Kannel" or a "generic HTTP gateway" work unchanged.
 
 | Parameter | |
 |---|---|
-| `username`, `password` | client credentials (`user`, `pass` also accepted) |
-| `to` | receiver(s), international format (`+351912345678` or `00351…`); several separated by spaces. Without `+` or `00` the server's `default_country_code` is added (if set). A length that does not fit the country code is refused (e.g. `+912345678`: +91 needs 10 digits) |
+| `username`, `password` | client credentials (`user`, `pass` also accepted). Instead, HTTP Basic with the same credentials (then leave both out). With `GET` the password goes in the URL, where web server and proxy logs may keep it: the client's page then shows a warning |
+| `to` | receiver(s), international format (`+351912345678` or `00351…`); several separated by spaces, at most `max_recipients` (100) per request. Without `+` or `00` the server's `default_country_code` is added (if set). A length that does not fit the country code is refused (e.g. `+912345678`: +91 needs 10 digits) |
 | `text` | message text, UTF-8 |
 | `from` | sender — stored for reference only: the phone always sends from its own number |
 | `dlr-url` | optional delivery report URL (see below) |
@@ -32,8 +32,9 @@ Responses (plain text, as Kannel):
 | HTTP | Body |
 |---|---|
 | 202 | `0: Accepted for delivery` (the header `X-Message-Id` carries the message id; several ids are comma separated) |
-| 400 | `Missing receiver number` / `Missing text` / `Invalid receiver number…` (followed by the reason) / `Text too long` |
+| 400 | `Missing receiver number` / `Missing text` / `Invalid receiver number…` (followed by the reason) / `Text too long` / `Too many receivers…` |
 | 403 | `Authorization failed for sendsms` |
+| 429 | `Too many messages waiting…`: the client already has `max_queued_per_client` (1000) messages queued; nothing was queued, try again after `Retry-After` |
 
 **Delivery reports.** For each event whose bit is in `dlr-mask`, the server calls
 `dlr-url` with `GET`, after replacing:
@@ -62,7 +63,7 @@ HTTP Basic authentication with the same client credentials.
  "callback_url": "https://example.com/sms-status?token=…"}
 ```
 
-`to` may also be a list. Answer `202`:
+`to` may also be a list (at most `max_recipients`, 100). Answer `202`:
 
 ```json
 {"messages": [{"id": "9f2c…", "to": "+351912345678", "status": "queued"}]}
@@ -71,12 +72,23 @@ HTTP Basic authentication with the same client credentials.
 `GET /api/v1/messages/{id}` → `{"id", "to", "status", "error", "created_at", "sent_at", "delivered_at"}`
 (times in ISO 8601).
 
+Errors: `400` `{"error": "…"}` (invalid number, missing or too long text, too many receivers), `401`,
+`429` `{"error": "Too many messages waiting…", "retry_after": 60}` when the client already has
+`max_queued_per_client` (1000) messages queued — nothing of that request is queued.
+
 When `callback_url` is given, every status change is `POST`ed there as JSON:
 `{"id", "to", "status", "error", "at"}`.
 
 **Statuses:** `queued` → `leased` (taken by a phone) → `sent` → `delivered` | `undelivered`;
 or `failed` (the phone could not send, or never reported back) or `expired`
-(no phone took it in time).
+(no phone took it in time). `uncertain`: the phone took it and went silent, so it may have
+been sent (see §3); no callback is made for it, only for what it becomes.
+
+**Idempotency-Key.** A header `Idempotency-Key: <1–64 visible ASCII characters>` on
+`POST /api/v1/messages` makes the request safe to send again (after a timeout, say): the same key
+with the same body within 24 hours returns the first answer (`202`, same ids, header
+`Idempotent-Replayed: true`) and queues nothing; the same key with another body → `409`. Keys are
+per client. The Kannel interface has no such header.
 
 **Opt-out.** A number that sent `STOP` (or another `optout_keywords` word) to a client is refused for
 that client: `400` `{"error": "Recipient opted out: …", "opted_out": ["+351…"]}` (Kannel: `400` with
@@ -97,6 +109,13 @@ Replies to a client's messages reach it in the ways the administrator sets on th
 
 `type` is `reply`, `opt_out` (the person sent STOP) or `opt_in` (START). `in_reply_to` is the id of
 the message it answers, as returned when it was queued. `text` is `null` once erased.
+
+**A phone shared by several clients.** A reply is linked to the last message that phone sent to the
+number. When, within `inbound_link_days`, that phone sent to the number for more than one client,
+the reply cannot be told apart: it stays **unassigned** (the Inbox names the possible clients and the
+administrator can assign it), a `STOP` puts the number on the opt-out list of **every** one of them
+(none is told by webhook; each sees it in its opt-out list), and a `START` changes nothing. Phones
+dedicated to one client each never meet this.
 
 - **Webhook:** `POST` of the item as JSON. Headers `X-Smsbridge-Timestamp` (Unix time) and, when
   the client has a webhook secret, `X-Smsbridge-Signature: sha256=<hex HMAC-SHA256 of
@@ -190,9 +209,17 @@ when it asks:
   that should give way gets no message and asks again 2 seconds later; a message that has waited
   more than 20 seconds goes to whichever phone asks, so it is never held back for long.
 
-A message is leased to the phone for `lease_seconds` (default 120). If no report
-arrives in time it goes back to the queue, up to `max_attempts` (default 3); then
-it fails. A phone that sent but could not report may therefore send a duplicate.
+**A phone asks for a message only after reporting the one it had** (the app keeps unsent reports
+and sends them first). So when a phone asks for a message while one is still leased to it, the
+answer that carried it was lost: it goes back to the queue, and that does not count as an attempt.
+
+A message is leased to the phone for `lease_seconds` (default 120). If no report arrives in time,
+the phone may have sent it and lost its connection: the message becomes `uncertain`, stays with
+that phone and is offered to no other for `uncertain_seconds` (default 600). A late report from
+the phone settles it; the phone asking for a message instead returns it to the queue (above).
+If the phone stays silent, the client's choice on its page applies: **send it again** (default; a
+duplicate is possible) — back to the queue, up to `max_attempts` (default 3), then `failed` — or
+**do not send it again**: `failed` with the error `the phone took it and went silent; …`.
 
 **Report.** `POST /device/v1/messages/{id}/status`
 `{"status": "sent" | "failed" | "delivered" | "undelivered", "error": "…"}` → `{"ok": true}`.
@@ -218,6 +245,15 @@ The server links a message from a number to the client of the last message sent 
 that phone in `inbound_link_days` (default 7) and that really went out (`sent`, `delivered`,
 `undelivered`). Otherwise it is **unassigned** (Inbox, deleted after `inbound_unassigned_days`).
 Named and short senders (the operator, banks) are the phone's **SIM messages** (last 20 per phone).
+
+## Monitoring
+
+`GET /health` (no sign-in) → `200 {"ok": true, "checks": {"cron": true, "phones": true, "queue": true,
+"key": true}}`, or `503` with `false` on what needs the administrator: the cron has not run for
+`alert_cron_minutes` (5), no phone is online and taking messages, a message of an active client has
+been queued for over `alert_queue_minutes` (15), or the encryption key is not the one the stored text
+was written with. Only true/false is shown; the dashboard shows the details under **Needs
+attention**. Point an uptime monitor at it.
 
 ## 4. Access and lockout
 

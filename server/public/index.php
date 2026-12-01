@@ -82,6 +82,12 @@ try {
         api_inbound_ack();
     } elseif (preg_match('#^/device/v1/messages/([0-9a-f]{32})/status$#', $path, $m) && $method === 'POST') {
         device_status($m[1]);
+    } elseif ($path === '/health' && in_array($method, ['GET', 'HEAD'], true)) {
+        // For an uptime monitor: 200 when all is well, 503 when something needs the administrator.
+        // Only which check failed, never details.
+        $checks = array_map(fn($p) => $p === null, health_checks());
+        $ok = !in_array(false, $checks, true);
+        json_response($ok ? 200 : 503, ['ok' => $ok, 'checks' => $checks]);
     } elseif ($path === '/docs') {
         docs_page($base);
     } elseif ($path === '/') {
@@ -96,14 +102,20 @@ try {
     }
 }
 
-// Status callbacks are called after the answer has gone out, so the phone is not kept waiting.
+// Status callbacks and incoming SMS are delivered after the answer has gone out, so the phone is not kept
+// waiting, and within a few seconds; the rest is left to the next request or the cron.
+$answered = false;
 if (function_exists('fastcgi_finish_request')) {
-    fastcgi_finish_request();
+    $answered = fastcgi_finish_request();
+} elseif (function_exists('litespeed_finish_request')) {
+    $answered = litespeed_finish_request();
 }
 try {
     if (str_starts_with($path, '/device/v1/') || str_starts_with($path, '/admin')) {
-        run_callbacks(10);
-        run_inbound(10);
+        // Where the answer cannot be sent first, the caller waits: then only about 2 seconds.
+        $deadline = microtime(true) + ($answered ? 10 : 2);
+        run_callbacks(10, $deadline);
+        run_inbound(10, $deadline);
     }
 } catch (\Throwable $e) {
     error_log('lg-smsbridge callbacks: ' . $e);

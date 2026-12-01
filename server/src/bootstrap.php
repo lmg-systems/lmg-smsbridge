@@ -13,6 +13,9 @@ function defaults(): array
         'db' => ['dsn' => '', 'user' => null, 'password' => null],
         'timezone' => 'Europe/Lisbon',
         'lease_seconds' => 120,        // time a phone has to report a message it took
+        // Then the message is "uncertain" (the phone may have sent it) for this long, waiting for that phone's
+        // report; after it, the client's choice: send it again (a duplicate is possible) or fail it.
+        'uncertain_seconds' => 600,
         'max_attempts' => 3,           // leases before a message fails
         'poll_seconds' => 5,           // idle polling interval suggested to the phone
         // Defaults for new phones and clients; each one is then edited in the admin page.
@@ -20,6 +23,8 @@ function defaults(): array
         'daily_cap' => 200,            // new phones: messages in any 24 hours
         'message_ttl_seconds' => 3600, // new clients: queued longer than this → expired (0 = never)
         'max_text_length' => 1000,
+        'max_recipients' => 100,       // numbers in one request (Kannel or JSON)
+        'max_queued_per_client' => 1000, // messages a client may have waiting; more are refused with 429 (0 = no limit)
         // Country code for numbers sent without + or 00 (e.g. '351'); '' = such numbers are international.
         'default_country_code' => '',
         // Message text (sent and received) is stored encrypted and kept for each client's chosen number of
@@ -32,6 +37,9 @@ function defaults(): array
         'text_key' => '',
         'text_key_file' => '',
         'retention_days' => 90,        // then the message row is deleted (never before its text)
+        // Warnings on the dashboard and at /health: the cron silent this long, a message queued this long.
+        'alert_cron_minutes' => 5,
+        'alert_queue_minutes' => 15,
         'callback_timeout' => 5,
         // Failed sign-ins: this many failures from one IP within lockout_window seconds
         // lock that IP out of that kind of access for lockout_seconds (0 failures = off).
@@ -189,6 +197,15 @@ function migrations(): array
     ];
     $auto = driver() === 'sqlite' ? 'INTEGER PRIMARY KEY AUTOINCREMENT' : 'INT AUTO_INCREMENT PRIMARY KEY';
     return [
+        12 => [
+            // Last time the client sent its password in the URL (Kannel GET), shown as a warning on its page.
+            'ALTER TABLE clients ADD COLUMN kannel_get_at INT NULL',
+            // A message whose phone went silent after taking it: 1 = send it again after uncertain_seconds, 0 = fail it.
+            'ALTER TABLE clients ADD COLUMN resend_uncertain INT NOT NULL DEFAULT 1',
+            // JSON API requests with an Idempotency-Key: the same key returns the same answer for 24 hours.
+            'CREATE TABLE idempotency (client_id INT NOT NULL, idem_key VARCHAR(64) NOT NULL, request_hash CHAR(64) NOT NULL,
+                response TEXT NULL, created_at INT NOT NULL, PRIMARY KEY (client_id, idem_key))',
+        ],
         11 => [
             // Days the text of this client's messages (sent and received) is kept, chosen on its own page.
             'ALTER TABLE clients ADD COLUMN text_days INT NOT NULL DEFAULT ' . (int) $cfg['text_days'],
@@ -310,6 +327,27 @@ function text_key(): string
         throw new \RuntimeException('invalid key file ' . basename($file));
     }
     return $key;
+}
+
+/**
+ * The key is the one the stored text was written with: a fingerprint of it is kept in the settings the first
+ * time. Null when it matches; else what is wrong (a database restored without its key file, or with another).
+ */
+function key_problem(): ?string
+{
+    try {
+        $fp = substr(hash_hmac('sha256', 'lg-smsbridge key check', text_key()), 0, 16);
+    } catch (\Throwable $e) {
+        return 'The encryption key cannot be read: ' . $e->getMessage();
+    }
+    $known = setting('text_key_fingerprint');
+    if ($known === null) {
+        set_setting('text_key_fingerprint', $fp);
+        return null;
+    }
+    return hash_equals($known, $fp) ? null
+        : 'The encryption key is not the one the stored text was written with: the text cannot be read. '
+          . 'Restore the key file (var/text.key) from the same backup as the database.';
 }
 
 /**

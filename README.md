@@ -172,13 +172,36 @@ For everything else — the JSON API, delivery reports and code examples — see
 - **Phone identity:** the app identifies the phone by its Android ID (Android does not
   give ordinary apps the IMEI). Pairing the same phone again keeps its alias and limits.
 - **Sender:** the recipient sees the SIM's number. The `from` parameter is only stored.
-- **Duplicates:** a phone that sends but cannot report before its lease ends
-  (120 s) may send a message twice.
+- **What a client may queue:** at most 100 numbers per request (`max_recipients`) and 1000
+  messages waiting per client (`max_queued_per_client`); over that, the request gets 429 and
+  nothing is queued.
+- **Sharing a phone between clients:** replies are linked to the client that last wrote to that
+  number through that phone. If two clients sharing a phone wrote to the same person in the last
+  7 days, the reply stays unassigned (the Inbox shows the possible clients) and a `STOP` opts out
+  of all of them. When clients must be kept apart, give each its own phone (each phone's
+  **Clients**, or each client's **Phones**).
+- **Kannel with `GET`:** the password goes in the URL and web server logs keep it. Prefer `POST`
+  or HTTP Basic; the client's page warns when it was used.
+- **Duplicates:** a phone that took a message and went silent (no report within 120 s) leaves it
+  `uncertain` for 10 minutes, waiting for that phone's report. Then each client's choice
+  (**Phone silent after taking a message** on its page): send it again (the default; it may arrive
+  twice) or fail it (it may be lost). JSON clients can send an `Idempotency-Key` header so that
+  retrying a request never queues it twice.
+- **Monitoring:** the dashboard shows **Needs attention** when the cron has stopped, no phone is
+  online, a message has waited over 15 minutes or the encryption key does not match the stored
+  text. `GET /health` answers 200 or 503 with the same checks, for an uptime monitor.
 - **Privacy:** message text (sent and received) is stored encrypted with a key kept in
   its own file (`var/text.key`, created by the server; back it up with the database, or
-  the text cannot be read). Each client chooses on its page how many days its text is
+  the text cannot be read — the dashboard says so if the two do not match). Each client chooses on its page how many days its text is
   kept (90 by default, `text_days`; empty = for ever, 0 = erased once final); message rows
   go after `retention_days` (90), never before their text.
+
+## Backups and restore
+
+Back up **the database and `var/text.key` together**: one without the other leaves the message
+text unreadable. To test a restore, put both on a copy of the server (another folder or a local
+install with the same `config.php`), open `/admin`, and check that **Needs attention** does not
+report the key and that recent messages show their text in the history.
 
 ## Tests
 

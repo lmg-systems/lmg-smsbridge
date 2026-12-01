@@ -23,6 +23,24 @@ function delivery_chip(array $m): string
         . ($m['last_error'] !== '' && $s !== 'delivered' ? '<small class="sub">' . h($m['last_error']) . '</small>' : '');
 }
 
+/**
+ * For a message linked to no client: the clients sharing that phone that wrote to the number ("—" if
+ * none). A STOP from such a number opted out of all of them.
+ */
+function shared_hint(array $m): string
+{
+    if ($m['device_id'] === null || !in_array($m['kind'], ['unassigned', 'opt_out'], true)) {
+        return '—';
+    }
+    $ids = link_candidates((int) $m['device_id'], (string) $m['sender'], (int) $m['created_at']);
+    if (count($ids) < 2) {
+        return '—';
+    }
+    $names = array_map(fn($id) => (string) (val('SELECT username FROM clients WHERE id = ?', [$id]) ?? '?'), $ids);
+    return '<small class="sub" title="This phone sent to that number for several clients">'
+        . ($m['kind'] === 'opt_out' ? 'opted out of ' : 'one of ') . h(implode(', ', $names)) . '</small>';
+}
+
 function inbound_text(array $m, bool $alerts = false): string
 {
     $plain = unseal($m['text']);
@@ -61,7 +79,7 @@ function inbound_table(string $self, array $rows, string $mode): string
             . '</td><td class="nowrap">' . $from . '</td>';
         if ($admin) {
             $phone = ($m['device_alias'] ?? '') !== '' ? $m['device_alias'] : ($m['device'] ?? '—');
-            $html .= '<td>' . ($m['client_id'] === null ? '—' : ($m['username'] !== null ? h($m['username']) : '<i class="muted">deleted client</i>'))
+            $html .= '<td>' . ($m['client_id'] === null ? shared_hint($m) : ($m['username'] !== null ? h($m['username']) : '<i class="muted">deleted client</i>'))
                 . '</td><td class="opt">' . h($phone) . '</td>';
         }
         if ($mode !== 'sim') {
