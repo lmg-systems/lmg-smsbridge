@@ -81,6 +81,9 @@ or `failed` (the phone could not send, or never reported back) or `expired`
 **Opt-out.** A number that sent `STOP` (or another `optout_keywords` word) to a client is refused for
 that client: `400` `{"error": "Recipient opted out: …", "opted_out": ["+351…"]}` (Kannel: `400` with
 the same text). Nothing of the request is queued. `START` (`optin_keywords`) undoes it.
+Messages of that client still queued for the number when the `STOP` arrives become `failed`
+with the error `recipient opted out (sent STOP); not sent` (the callback or `dlr-url` is called);
+one a phone already holds still goes.
 
 ### Incoming messages (replies)
 
@@ -235,8 +238,15 @@ A **suspended** phone gets **403** `{"error": "phone suspended", "retry_after": 
 its pairing and asks again later; this does not count as a failed sign-in. Only an unknown
 token gets 401, after which the app forgets its pairing.
 
-Use HTTPS in production: passwords and tokens travel in every request. Prefer `POST` on
-the Kannel interface, so that the password does not appear in web server logs.
+**HTTPS only.** Passwords, tokens and message text travel in every request, so over plain
+HTTP the server refuses the client API, the Kannel interface, the phone API and the admin
+sign-in with **403** `HTTPS required…` (a redirect would let the client send them in clear on
+every call); pages opened with `GET` are redirected to `https://`. `require_https => false`
+turns this off for tests on a local network; behind a proxy that ends HTTPS and forwards plain
+HTTP (e.g. Cloudflare), `trust_forwarded_proto => true` accepts its `X-Forwarded-Proto: https`.
+The app connects with `https://` even when `http://` is typed, except to a server on the local
+network (private IP, `localhost`, `*.local`). Prefer `POST` on the Kannel interface, so that the
+password does not appear in web server logs.
 
 ## 5. Privacy
 

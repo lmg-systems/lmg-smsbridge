@@ -40,7 +40,7 @@ function admin(string $base, string $sub = ''): void
 {
     session_name('smsbridge');
     session_set_cookie_params(['httponly' => true, 'samesite' => 'Strict',
-        'secure' => ($_SERVER['HTTPS'] ?? '') !== '' && $_SERVER['HTTPS'] !== 'off', 'path' => $base . '/admin']);
+        'secure' => is_https(), 'path' => $base . '/admin']);
     session_start();
     header('X-Frame-Options: DENY');
     header('Cache-Control: no-store');
@@ -244,26 +244,71 @@ function password_reveal(string $self, string $password, string $confirm, string
         . '<input type="hidden" name="action" value="' . h($cancel) . '"><button class="plain">Cancel</button></form></div>';
 }
 
-/** First visit after installation: the server generates the only admin password. */
+/**
+ * First visit after installation: the server generates the only admin password. First the visitor proves
+ * access to the server's files with the installation code in var/setup.code, so a stranger who finds
+ * /admin before the owner cannot take it.
+ */
 function setup(string $self): void
 {
+    $unlocked = !empty($_SESSION['setup_ok']);
     if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (!hash_equals($_SESSION['csrf'], (string) ($_POST['csrf'] ?? ''))) {
             header("Location: $self");
             return;
         }
         $action = (string) ($_POST['action'] ?? '');
-        if ($action === 'setup_generate') {
+        if ($action === 'setup_unlock' && !$unlocked && lockout_remaining('admin') === 0) {
+            if (setup_code_matches((string) ($_POST['code'] ?? ''))) {
+                clear_failures('admin');
+                session_regenerate_id(true);
+                $_SESSION['setup_ok'] = true;
+            } else {
+                record_failure('admin');
+                sleep(1);
+                $_SESSION['setup_error'] = 'Wrong installation code.';
+            }
+        } elseif (!$unlocked) {
+            // Nothing else is possible before the code.
+        } elseif ($action === 'setup_generate') {
             $_SESSION['pending_pw'] = [generate_admin_password(), time()];
         } elseif ($action === 'setup_cancel') {
             unset($_SESSION['pending_pw']);
         } elseif ($action === 'setup_confirm' && ($pw = pending_password()) !== null && admin_hash() === '') {
             store_admin_password($pw);
-            unset($_SESSION['pending_pw']);
+            forget_setup_code();
+            unset($_SESSION['pending_pw'], $_SESSION['setup_ok']);
             sign_in($self);
             return;
         }
         header("Location: $self");
+        return;
+    }
+    if (!$unlocked) {
+        $error = (string) ($_SESSION['setup_error'] ?? '');
+        unset($_SESSION['setup_error']);
+        if (($locked = lockout_remaining('admin')) > 0) {
+            http_response_code(429);
+            header("Retry-After: $locked");
+            $error = 'Too many failed attempts from this address. Try again in ' . (int) ceil($locked / 60) . ' min.';
+        }
+        $where = config()['setup_code_file'] !== ''
+            ? 'the file set as <code>setup_code_file</code> in <code>config.php</code>'
+            : 'the file <code>var/setup.code</code>, in the server\'s folder beside <code>config.php</code>';
+        $body = '<section class="card narrow wide"><h2>Welcome to LG-smsBridge</h2>'
+            . '<p>This server has no admin password yet. To show that the server is yours, enter its installation code: '
+            . 'the server wrote it to ' . $where . '. Open it with cPanel\'s File Manager or over FTP.</p>'
+            . ($error !== '' ? '<p class="err">' . h($error) . '</p>' : '')
+            . (setup_code() === ''
+                ? '<p class="err">The server could not create that file. Create it yourself with a code of your choice '
+                  . '(at least 12 letters and digits), then reload this page.</p>'
+                : '<form method="post" action="' . h($self) . '">' . csrf_field()
+                  . '<input type="hidden" name="action" value="setup_unlock">'
+                  . '<label>Installation code<input name="code" autocomplete="off" autocapitalize="characters" spellcheck="false" '
+                  . 'required autofocus placeholder="ABCD-EFGH-JKLM-NPQR"></label>'
+                  . '<button class="go">Continue</button></form>')
+            . '<p class="muted">The file is deleted once the admin password is set.</p></section>';
+        page('Set up · LG-smsBridge', $body);
         return;
     }
     $pw = pending_password();

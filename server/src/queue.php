@@ -7,6 +7,9 @@ namespace SmsBridge;
 
 const FINAL_STATES = ['sent', 'delivered', 'undelivered', 'failed', 'expired'];
 
+// Error of a queued message whose recipient opted out of its client's messages before it went.
+const OPTED_OUT_ERROR = 'recipient opted out (sent STOP); not sent';
+
 // Kannel delivery report types.
 const DLR_TYPE = ['delivered' => 1, 'undelivered' => 2, 'sent' => 8, 'failed' => 16, 'expired' => 16];
 
@@ -259,6 +262,11 @@ function lease_next(array $device): array
         if ($m === null) {
             break;
         }
+        // The number opted out after this message was accepted: it does not go.
+        if (opted_out((int) $m['client_id'], $m['to_number'])) {
+            cancel_queued($m, OPTED_OUT_ERROR);
+            continue;
+        }
         $parts = (int) $m['parts'];
         $c = $clients[(int) $m['client_id']];
         $w = limit_wait('client_id', $c, $c['last_taken_at'] === null ? null : (int) $c['last_taken_at'], $now, $parts);
@@ -311,6 +319,16 @@ function stranded_clients(): array
         }
     }
     return $out;
+}
+
+/** Fails a message still queued (it never reaches a phone). False when a phone took it in the meantime. */
+function cancel_queued(array $m, string $error): bool
+{
+    if (q("UPDATE messages SET status = 'failed' WHERE id = ? AND status = 'queued'", [$m['id']])->rowCount() !== 1) {
+        return false;
+    }
+    set_status($m, 'failed', $error);
+    return true;
 }
 
 /** A phone reports what happened to a message it took. Returns an error text or null. */

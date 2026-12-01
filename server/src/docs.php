@@ -16,8 +16,7 @@ function code(string $lang, string $src): string
 /** This server's full address, as the browser reached it (e.g. https://example.com/lg-smsbridge). */
 function base_url(string $base): string
 {
-    $https = ($_SERVER['HTTPS'] ?? '') !== '' && $_SERVER['HTTPS'] !== 'off';
-    return ($https ? 'https' : 'http') . '://' . ($_SERVER['HTTP_HOST'] ?? 'localhost') . $base;
+    return (is_https() ? 'https' : 'http') . '://' . ($_SERVER['HTTP_HOST'] ?? 'localhost') . $base;
 }
 
 function docs_page(string $base): void
@@ -41,8 +40,8 @@ function docs_page(string $base): void
         . 'Accepting a message (HTTP 202) only means it is <b>queued</b> — the result comes later.</p>'
         . '<pre class="flow">your app ──HTTP──▶ ' . h($url) . ' ──queue──▶ phone ──SMS──▶ recipient
                      ◀── status: callback, delivery report or polling ──</pre>'
-        . '<p>Base address of this server: <code>' . h($url) . '</code>. Use HTTPS in production: '
-        . 'the password travels with every request.</p></section>'
+        . '<p>Base address of this server: <code>' . h($url) . '</code>. Always with <code>https://</code>: the password travels with every request, so the server '
+        . 'refuses plain HTTP with <b>403</b> instead of redirecting.</p></section>'
 
         . '<section class="card" id="credentials"><h2>2. Credentials</h2>'
         . '<p>Each application is a <b>client</b> with its own username and password, created by the administrator '

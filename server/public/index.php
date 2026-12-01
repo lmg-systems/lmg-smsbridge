@@ -24,6 +24,23 @@ if ($base !== '' && str_starts_with($path, $base)) {
 $path = '/' . trim($path, '/');
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 
+// Plain HTTP: passwords, tokens and message text would travel unencrypted. Pages are sent to HTTPS; requests
+// that carry credentials or data are refused rather than redirected, so the client is fixed instead of
+// sending them in clear on every call.
+if (config()['require_https'] && !is_https()) {
+    $api = in_array($path, ['/cgi-bin/sendsms', '/sendsms'], true) || str_starts_with($path, '/api/')
+        || str_starts_with($path, '/device/');
+    $host = (string) ($_SERVER['HTTP_HOST'] ?? '');
+    if (!$api && in_array($method, ['GET', 'HEAD'], true) && preg_match('/^[A-Za-z0-9.\[\]:-]+$/', $host)) {
+        header('Location: https://' . $host . ($_SERVER['REQUEST_URI'] ?? '/'), true, 301);
+        exit;
+    }
+    $msg = 'HTTPS required: use https:// in the server address (this request was sent unencrypted)';
+    str_starts_with($path, '/api/') || str_starts_with($path, '/device/')
+        ? json_response(403, ['error' => $msg]) : text_response(403, $msg);
+    exit;
+}
+
 try {
     ensure_schema();
     // An IP locked out after failed sign-ins is refused before any credential is checked.

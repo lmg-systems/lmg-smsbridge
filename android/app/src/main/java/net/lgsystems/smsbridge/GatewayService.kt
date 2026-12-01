@@ -114,6 +114,8 @@ class GatewayService : Service() {
         var lastSweep = 0L
         while (running) {
             val api = Api(prefs.server, prefs.token)
+            // Paired with http:// before the app went HTTPS-only: keep the secure address from now on.
+            if (api.server != prefs.server) prefs.server = api.server
             // Incoming SMS the receiver could not catch (phone locked after a reboot, app stopped): look in the inbox
             // when the gateway starts and every 30 minutes.
             if (System.currentTimeMillis() - lastSweep > 30 * 60_000L) {

@@ -18,6 +18,9 @@ file_put_contents($cfgFile, '<?php return ' . var_export([
     // The callback sink runs on 127.0.0.1.
     'allow_private_callbacks' => true,
     'text_key_file' => "$dir/text.key",
+    'setup_code_file' => "$dir/setup.code",
+    // The test server is plain HTTP on 127.0.0.1 (the refusal is tested by switching this on).
+    'require_https' => false,
 ], true) . ';');
 putenv("SMSBRIDGE_CONFIG=$cfgFile");
 
@@ -287,8 +290,21 @@ try {
     $pwOf = fn(string $html) => preg_match('/<code id="newpw">([A-Za-z0-9]+)<\/code>/', $html, $mm) ? $mm[1] : '';
 
     [$c, $b] = $admin('GET', "$base/admin");
-    check($c === 200 && str_contains($b, 'Generate the admin password') && !str_contains($b, 'type="password"'),
-        'fresh install: /admin offers to generate the password');
+    $setupCode = trim((string) @file_get_contents("$dir/setup.code"));
+    check($c === 200 && str_contains($b, 'installation code') && !str_contains($b, 'Generate the admin password')
+        && preg_match('/^[A-Z2-9]{4}(-[A-Z2-9]{4}){3}$/', $setupCode) === 1 && !str_contains($b, $setupCode),
+        'fresh install: /admin asks for the installation code the server wrote to a file (not shown on the page)');
+    $admin('POST', "$base/admin", ['csrf' => $csrfOf($b), 'action' => 'setup_generate']);
+    [$c, $b] = $admin('GET', "$base/admin");
+    check(!str_contains($b, 'I have copied the password'), 'no password is generated before the code');
+    $admin('POST', "$base/admin", ['csrf' => $csrfOf($b), 'action' => 'setup_unlock', 'code' => 'AAAA-BBBB-CCCC-DDDD']);
+    [$c, $b] = $admin('GET', "$base/admin");
+    check(str_contains($b, 'Wrong installation code') && (int) val("SELECT COUNT(*) FROM auth_failures WHERE scope = 'admin'") === 1,
+        'a wrong installation code counts as a failed sign-in');
+    $admin('POST', "$base/admin", ['csrf' => $csrfOf($b), 'action' => 'setup_unlock', 'code' => strtolower(str_replace('-', ' ', $setupCode))]);
+    [$c, $b] = $admin('GET', "$base/admin");
+    check(str_contains($b, 'Generate the admin password') && !str_contains($b, 'type="password"'),
+        'the right code (any case, spaces instead of dashes) opens the password step');
     $admin('POST', "$base/admin", ['csrf' => $csrfOf($b), 'action' => 'setup_generate']);
     [$c, $b] = $admin('GET', "$base/admin");
     $adminPw = $pwOf($b);
@@ -296,7 +312,8 @@ try {
         'the server generates a 24-character password, not in use before confirming');
     $setupCsrf = $csrfOf($b);
     [$c] = $admin('POST', "$base/admin", ['csrf' => $setupCsrf, 'action' => 'setup_confirm']);
-    check($c === 302 && password_verify($adminPw, (string) setting('admin_password_hash')), 'confirming stores it and signs in');
+    check($c === 302 && password_verify($adminPw, (string) setting('admin_password_hash')) && !is_file("$dir/setup.code"),
+        'confirming stores it, signs in and deletes the installation code');
     [$c] = $admin('POST', "$base/admin", ['csrf' => $setupCsrf, 'action' => 'setup_confirm']);   // sent twice
     [$c2, $b] = $admin('GET', "$base/admin");
     check($c === 302 && str_contains($b, 'That page had expired') && password_verify($adminPw, admin_hash()),
@@ -805,8 +822,28 @@ try {
     check($c === 200 && $j['acknowledged'] === 1 && $in('in-8')['delivery_status'] === 'delivered', 'ack marks them delivered');
 
     // Opt-out and opt-in.
+    [, , $j] = http('POST', "$base/api/v1/messages", ['to' => '+351916000001', 'text' => 'Reminder',
+        'callback_url' => "http://127.0.0.1:$sinkPort/stop"], $inAuth);
+    $waiting = $j['messages'][0]['id'] ?? '';
+    @unlink($sink);
     $inbound([$one('in-9', '+351916000001', ' Stop! ')], $tIn);
     check($in('in-9')['kind'] === 'opt_out' && opted_out($inapp, '+351916000001'), 'STOP puts the number on the client\'s opt-out list');
+    $mw = row('SELECT * FROM messages WHERE uid = ?', [$waiting]);
+    check($mw['status'] === 'failed' && $mw['error'] === OPTED_OUT_ERROR, 'STOP fails what the client still had queued for that number');
+    run_callbacks();
+    check(str_contains((string) @file_get_contents($sink), '"status":"failed"'), 'and the client is told by its callback');
+    // Opted out by another way while a message waited (e.g. accepted just before): the queue checks again.
+    $late = enqueue($inapp, '+351916000004', 'late', '', '', '', 0);
+    q('INSERT INTO opt_outs (client_id, number, created_at, source) VALUES (?, ?, ?, ?)', [$inapp, '+351916000004', time(), 'test']);
+    $held = array_column(q("SELECT id FROM messages WHERE status = 'queued' AND uid <> ?", [$late])->fetchAll(), 'id');
+    q("UPDATE messages SET status = 'held' WHERE status = 'queued' AND uid <> ?", [$late]);
+    [$c, , $j] = http('POST', "$base/device/v1/next", [], $tIn);
+    $ml = row('SELECT * FROM messages WHERE uid = ?', [$late]);
+    check($c === 200 && empty($j['message']) && $ml['status'] === 'failed' && $ml['error'] === OPTED_OUT_ERROR,
+        'a queued message to an opted-out number is never handed to a phone');
+    if ($held) {
+        q("UPDATE messages SET status = 'queued' WHERE id IN (" . implode(',', array_map('intval', $held)) . ')');
+    }
     [$c, , $j] = http('POST', "$base/api/v1/messages", ['to' => '+351916000001', 'text' => 'x'], $inAuth);
     check($c === 400 && str_contains($j['error'], 'opted out') && $j['opted_out'] === ['+351916000001'], 'JSON API refuses an opted-out number');
     [$c, $b] = http('GET', "$base/cgi-bin/sendsms?username=inapp&password=in-pw&to=%2B351916000001&text=x");
@@ -925,6 +962,24 @@ try {
         curl_close($ch);
         return [$code, $body];
     };
+    echo "HTTPS required\n";
+    $plain = file_get_contents($cfgFile);
+    file_put_contents($cfgFile, str_replace("'require_https' => false", "'require_https' => true", $plain));
+    [$c, , , $h] = http('GET', "$base/admin?x=1");
+    check($c === 301 && str_contains($h, "Location: https://127.0.0.1:$port/admin?x=1"), 'a page over HTTP is redirected to HTTPS');
+    [$c, , $j] = http('POST', "$base/api/v1/messages", ['to' => '+351913000000', 'text' => 'x'], $auth);
+    check($c === 403 && str_contains($j['error'] ?? '', 'HTTPS required'), 'JSON API over HTTP → 403, not a redirect');
+    [$c, $b] = http('GET', "$base/cgi-bin/sendsms?username=myapp&password=secret-1&to=%2B351913000000&text=x");
+    check($c === 403 && str_contains($b, 'HTTPS required'), 'Kannel interface over HTTP → 403');
+    [$c, , $j] = http('POST', "$base/device/v1/next", [], array_merge($tIn, ['X-Forwarded-Proto: https']));
+    check($c === 403, 'phone API over HTTP → 403 (X-Forwarded-Proto is not trusted unless configured)');
+    [$c] = http('POST', "$base/admin", null, [], ['username' => 'admin', 'password' => $adminPw]);
+    check($c === 403, 'admin sign-in over HTTP → 403');
+    file_put_contents($cfgFile, str_replace("'require_https' => false", "'require_https' => true, 'trust_forwarded_proto' => true", $plain));
+    [$c] = http('POST', "$base/device/v1/next", [], array_merge($tIn, ['X-Forwarded-Proto: https']));
+    check($c === 200, 'behind a trusted proxy that received HTTPS: accepted');
+    file_put_contents($cfgFile, $plain);
+
     for ($i = 0; $i < 5; $i++) {
         $login('wrong');
     }

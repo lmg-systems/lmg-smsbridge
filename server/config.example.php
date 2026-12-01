@@ -42,5 +42,9 @@ return [
     // 'optout_keywords' => ['STOP', 'PARAR', 'SAIR', 'CANCELAR', 'UNSUBSCRIBE'],
     // 'optin_keywords' => ['START', 'INICIAR'],
     // 'allow_private_callbacks' => false,  // true only for tests on a local network
+    // Plain HTTP is refused (API, phones, sign-in) and pages are redirected to HTTPS:
+    // 'require_https' => true,             // false only for tests on a local network
+    // 'trust_forwarded_proto' => false,    // true behind a proxy that ends HTTPS (e.g. Cloudflare)
+    // 'setup_code_file' => '',             // installation code for the first visit (default var/setup.code)
     // 'retention_days' => 90,
 ];

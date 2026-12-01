@@ -280,6 +280,14 @@ fun PairingScreen(
             Spacer(Modifier.height(16.dp))
             OutlinedTextField(value = server, onValueChange = { server = it; error = "" }, label = { Text("Server address") },
                 placeholder = { Text("https://sms.example.com") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                supportingText = if (server.trim().startsWith("http://", ignoreCase = true)) {
+                    {
+                        val local = !net.lgsystems.smsbridge.Api.secure(server).startsWith("https://")
+                        Text(if (local) "Without HTTPS: use it only for tests on a local network."
+                            else "The app connects with https:// — never in clear.",
+                            color = if (local) Warn else MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                } else null,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next))
             Spacer(Modifier.height(12.dp))
             OutlinedTextField(value = code, onValueChange = { v ->

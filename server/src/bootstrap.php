@@ -46,6 +46,13 @@ function defaults(): array
         'optin_keywords' => ['START', 'INICIAR'],
         // Callbacks and webhooks to private or reserved addresses (127.0.0.1, 10.x, 192.168.x…) are refused unless true.
         'allow_private_callbacks' => false,
+        // Plain HTTP: the client API, the phone API and sign-ins are refused, pages are redirected to HTTPS.
+        // false only for tests on a local network.
+        'require_https' => true,
+        // Behind a proxy that ends HTTPS and forwards plain HTTP (e.g. Cloudflare): trust its X-Forwarded-Proto.
+        'trust_forwarded_proto' => false,
+        // Installation code asked for before the admin password is set (default: var/setup.code, created by the server).
+        'setup_code_file' => '',
     ];
 }
 
@@ -634,10 +641,74 @@ function set_setting(string $name, string $value): void
     db()->commit();
 }
 
+/** Whether this request came over HTTPS (or through a trusted proxy that received it over HTTPS). */
+function is_https(): bool
+{
+    $on = strtolower((string) ($_SERVER['HTTPS'] ?? ''));
+    if (($on !== '' && $on !== 'off') || strtolower((string) ($_SERVER['REQUEST_SCHEME'] ?? '')) === 'https') {
+        return true;
+    }
+    $forwarded = strtolower(trim(explode(',', (string) ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? ''))[0]));
+    return config()['trust_forwarded_proto'] && $forwarded === 'https';
+}
+
 // --- Admin password -------------------------------------------------------------------------
 // One password, no username. The server generates it; it is stored only as a hash in the
-// settings table. Lost it? Delete the row admin_password_hash from settings (e.g. in
-// phpMyAdmin): the next visit to /admin offers to generate a new one.
+// settings table. Setting it needs the installation code the server writes to var/setup.code,
+// so only someone with access to the server's files can do it. Lost it? Delete the row
+// admin_password_hash from settings (e.g. in phpMyAdmin): the next visit to /admin asks for a
+// new installation code, written to the same file.
+
+function setup_code_file(): string
+{
+    $file = (string) config()['setup_code_file'];
+    return $file !== '' ? $file : dirname(__DIR__) . '/var/setup.code';
+}
+
+/**
+ * The installation code (letters and digits only), created in its file when there is none.
+ * '' when the server cannot create the file or it holds fewer than 12 letters and digits.
+ */
+function setup_code(): string
+{
+    $file = setup_code_file();
+    if (!is_file($file)) {
+        if (!is_dir(dirname($file))) {
+            @mkdir(dirname($file), 0700, true);
+        }
+        // 'x': only one request creates it; another one that loses the race reads the winner's code.
+        if ($h = @fopen($file, 'x')) {
+            $alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+            $code = '';
+            for ($i = 0; $i < 16; $i++) {
+                $code .= $alphabet[random_int(0, strlen($alphabet) - 1)];
+            }
+            fwrite($h, implode('-', str_split($code, 4)) . "\n");
+            fclose($h);
+            @chmod($file, 0600);
+        }
+    }
+    $code = setup_code_normalize((string) @file_get_contents($file));
+    return strlen($code) >= 12 ? $code : '';
+}
+
+/** "abcd-efgh ijkl" → "ABCDEFGHIJKL": dashes, spaces and case do not matter. */
+function setup_code_normalize(string $code): string
+{
+    return strtoupper((string) preg_replace('/[^A-Za-z0-9]/', '', $code));
+}
+
+function setup_code_matches(string $typed): bool
+{
+    $code = setup_code();
+    return $code !== '' && hash_equals($code, setup_code_normalize($typed));
+}
+
+/** Used once: deleted when the admin password is set. */
+function forget_setup_code(): void
+{
+    @unlink(setup_code_file());
+}
 
 function admin_hash(): string
 {

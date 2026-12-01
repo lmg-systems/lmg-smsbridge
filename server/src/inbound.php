@@ -65,6 +65,21 @@ function opted_out_numbers(int $clientId, array $numbers): array
     return array_values(array_filter($numbers, fn($n) => opted_out($clientId, $n)));
 }
 
+/**
+ * Puts a number on a client's opt-out list and fails what that client still has queued for it, so nothing
+ * goes out after the STOP. A message a phone already holds cannot be called back.
+ */
+function add_opt_out(int $clientId, string $number, string $source, int $now): void
+{
+    if (!opted_out($clientId, $number)) {
+        q('INSERT INTO opt_outs (client_id, number, created_at, source) VALUES (?, ?, ?, ?)', [$clientId, $number, $now, $source]);
+    }
+    foreach (q("SELECT * FROM messages WHERE client_id = ? AND to_number = ? AND status = 'queued'", [$clientId, $number])
+                 ->fetchAll() as $m) {
+        cancel_queued($m, OPTED_OUT_ERROR);
+    }
+}
+
 /** "+351912345678" → "+35191•••••78", for lists. */
 function mask_number(string $n): string
 {
@@ -111,8 +126,8 @@ function store_inbound(array $device, array $in): ?int
     $id = (int) db()->lastInsertId();
 
     if ($client !== null) {
-        if ($kind === 'opt_out' && !opted_out((int) $client['id'], $sender)) {
-            q('INSERT INTO opt_outs (client_id, number, created_at, source) VALUES (?, ?, ?, ?)', [$client['id'], $sender, $now, 'keyword']);
+        if ($kind === 'opt_out') {
+            add_opt_out((int) $client['id'], $sender, 'keyword', $now);
         } elseif ($kind === 'opt_in') {
             q('DELETE FROM opt_outs WHERE client_id = ? AND number = ?', [$client['id'], $sender]);
         } elseif ($kind === 'reply') {
