@@ -125,7 +125,9 @@ When a message arrives from number N on phone P:
    `inbound_link_days` (default 7) decides the client and the message replied to. Only
    messages that really went out count (status `sent`, `delivered` or `undelivered`), not
    queued, failed or expired ones: the person cannot be answering a message they never got.
-   A reply to a message the **administrator** sent (no client) goes to the unassigned inbox. A reply
+   A reply to a message the **administrator** sent (from the admin page, no client) is a reply to
+   the administrator: linked to that message, shown as `reply` with client "admin", delivered to
+   no client, kept `retention_days`; the administrator may still assign it to a client. A reply
    goes back to the number that sent the message, so it normally arrives on the same phone.
    With several phones, one person may have received messages of different clients from
    different SIMs: each SIM's replies link to that SIM's last message, which is what the
@@ -170,7 +172,8 @@ Each client chooses, on its page (new card **Incoming messages**), one or more w
 - Optional confirmation SMS ("You will receive no more messages from <client>. Send START
   to undo."), off by default because it costs an SMS.
 - Opt-out is per client (the client that the STOP was linked to, §3.3); a STOP that links to
-  no client goes to the unassigned inbox for the administrator to decide.
+  no client is applied to none (unassigned, or a reply to the administrator) for the administrator
+  to decide.
 - The client is told through its delivery way (`"type": "opt_out"` in the webhook) and
   the client page lists opted-out numbers (masked), with a button to remove one.
 - An opt-out is kept while the client exists (it must keep working); deleting the client

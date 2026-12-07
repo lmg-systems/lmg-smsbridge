@@ -72,14 +72,14 @@ function inbound_table(string $self, array $rows, string $mode): string
     $clients = $admin ? array_column(q('SELECT id, name FROM clients ORDER BY LOWER(name), id')->fetchAll(), 'name', 'id') : [];
     foreach ($rows as $m) {
         $from = $mode === 'sim' ? h($m['sender']) : h(mask_number($m['sender']));
-        if ($mode !== 'sim' && $m['client_id'] !== null && str_starts_with($m['sender'], '+')) {
+        if ($mode !== 'sim' && ($m['client_id'] !== null || ($admin && admin_reply($m))) && str_starts_with($m['sender'], '+')) {
             $from = '<a href="' . h(conversation_url($self, $m['sender'], $admin ? ($m['username'] ?? null) : null)) . '">' . $from . '</a>';
         }
         $html .= '<tr><td class="nowrap" title="' . date('Y-m-d H:i:s', (int) $m['received_at']) . '">' . when($m['received_at'])
             . '</td><td class="nowrap">' . $from . '</td>';
         if ($admin) {
             $phone = ($m['device_alias'] ?? '') !== '' ? $m['device_alias'] : ($m['device'] ?? '—');
-            $html .= '<td>' . ($m['client_id'] === null ? shared_hint($m) : ($m['username'] !== null ? h($m['username']) : '<i class="muted">deleted client</i>'))
+            $html .= '<td>' . (admin_reply($m) ? '<i class="muted">admin</i>' : ($m['client_id'] === null ? shared_hint($m) : ($m['username'] !== null ? h($m['username']) : '<i class="muted">deleted client</i>')))
                 . '</td><td class="opt">' . h($phone) . '</td>';
         }
         if ($mode !== 'sim') {
@@ -88,7 +88,7 @@ function inbound_table(string $self, array $rows, string $mode): string
         $html .= '<td class="intext">' . inbound_text($m, $mode === 'sim') . '</td>';
         if ($admin) {
             $html .= '<td class="actions">';
-            if ($m['kind'] === 'unassigned' && $clients) {
+            if (($m['kind'] === 'unassigned' || admin_reply($m)) && $clients) {
                 $opts = '';
                 foreach ($clients as $id => $name) {
                     $opts .= '<option value="' . (int) $id . '">' . h($name) . '</option>';
@@ -101,7 +101,7 @@ function inbound_table(string $self, array $rows, string $mode): string
             if (in_array($m['delivery_status'], ['failed', 'retrying'], true)) {
                 $html .= form($self, 'inbound_retry', 'Retry now', ['id' => $m['id']], 'link');
             }
-            if (in_array($m['kind'], ['unassigned', 'sim'], true)) {
+            if (in_array($m['kind'], ['unassigned', 'sim'], true) || admin_reply($m)) {
                 $html .= form($self, 'inbound_delete', 'Delete', ['id' => $m['id']], 'link');
             }
             $html .= '</td>';

@@ -776,7 +776,7 @@ try {
     };
     $replyTo = $sent('+351916000001', $inapp);
     $sent('+351916000002', $inapp, 'failed');
-    $sent('+351916000003', 0);
+    $adminMsg = $sent('+351916000003', 0);
     $inbound = fn(array $msgs, array $tok) => http('POST', "$base/device/v1/inbound", ['messages' => $msgs], $tok);
     $one = fn(string $id, string $from, string $text, string $e164 = '') => ['id' => $id, 'from' => $from, 'from_e164' => $e164,
         'text' => $text, 'received_at' => time(), 'parts' => 1, 'sim' => 1];
@@ -792,7 +792,8 @@ try {
     check($in('in-2')['kind'] === 'unassigned' && $in('in-2')['sender'] === '+351916000009', 'unknown number → unassigned (00 → +)');
     check($in('in-3')['kind'] === 'sim' && $in('in-3')['client_id'] === null, 'named sender → SIM message');
     check($in('in-4')['kind'] === 'unassigned', 'a failed message is not answered: unassigned');
-    check($in('in-5')['kind'] === 'unassigned', 'a reply to a message the administrator sent → unassigned');
+    check($in('in-5')['kind'] === 'reply' && $in('in-5')['client_id'] === null && $in('in-5')['in_reply_to'] === $adminMsg
+        && $in('in-5')['delivery_status'] === 'none', 'a reply to a message the administrator sent → reply to admin, no client');
     check($in('in-1')['delivery_status'] === 'none' && unseal($in('in-1')['text']) === 'OK, thanks'
         && str_starts_with($in('in-1')['text'], 'enc1:'),
         'client without a delivery way: kept for its page, text still there');
@@ -959,10 +960,11 @@ try {
     // Retention.
     q('UPDATE clients SET text_days = 7 WHERE id = ?', [$inapp]);
     q('UPDATE inbound_messages SET received_at = ? WHERE uid = ?', [time() - 8 * 86400, 'in-6']);
-    q('UPDATE inbound_messages SET created_at = ? WHERE uid = ?', [time() - 8 * 86400, 'in-5']);
+    q("UPDATE inbound_messages SET created_at = ? WHERE uid IN ('in-4', 'in-5')", [time() - 8 * 86400]);
     purge_inbound();
-    check($in('in-6')['text'] === null && $in('in-8')['text'] !== null && $in('in-5') === null && $in('in-3')['text'] !== null,
+    check($in('in-6')['text'] === null && $in('in-8')['text'] !== null && $in('in-4') === null && $in('in-3')['text'] !== null,
         'text erased after the client\'s days; unassigned deleted after 7 days; SIM messages kept');
+    check($in('in-5') !== null, 'a reply to the administrator is not deleted with the unassigned ones');
     $old = enqueue($inapp, '+351916000001', 'old text', '', '', '', 0);
     q("UPDATE messages SET status = 'delivered', created_at = ? WHERE uid = ?", [time() - 8 * 86400, $old]);
     purge();

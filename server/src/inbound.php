@@ -135,6 +135,10 @@ function store_inbound(array $device, array $in): ?int
         if (count($shared) > 1) {
             $client = null;
             $kind = $optOut ? 'opt_out' : 'unassigned';
+        } elseif ($reply !== null && (int) $reply['client_id'] === 0) {
+            // Answering a message sent from the admin page: a reply to the administrator, linked to that
+            // message but to no client (nothing is delivered, no opt-out or opt-in applies).
+            $kind = 'reply';
         } else {
             $kind = $client === null ? 'unassigned'
                 : ($optOut ? 'opt_out' : (in_keywords($word, $cfg['optin_keywords']) ? 'opt_in' : 'reply'));
@@ -143,7 +147,7 @@ function store_inbound(array $device, array $in): ?int
     q('INSERT INTO inbound_messages (uid, device_id, sim, sender, sender_raw, text, parts, received_at, created_at, kind,
         client_id, in_reply_to, delivery_status, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         [$uid, $device['id'], (int) ($in['sim'] ?? 0), $sender, $raw, seal($text), max(1, min(10, (int) ($in['parts'] ?? 1))),
-            $received, $now, $kind, $client['id'] ?? null, $client ? $reply['uid'] : null, 'none', null]);
+            $received, $now, $kind, $client['id'] ?? null, $kind === 'reply' ? $reply['uid'] : null, 'none', null]);
     $id = (int) db()->lastInsertId();
 
     if ($kind === 'opt_out' && $client === null) {
@@ -402,10 +406,19 @@ function purge_inbound(): void
     }
 }
 
-/** Gives an unassigned message to a client, as if it had been linked when it arrived (admin action). */
+/** A reply to a message sent from the admin page: linked to that message, to no client. */
+function admin_reply(array $m): bool
+{
+    return $m['kind'] === 'reply' && $m['client_id'] === null;
+}
+
+/**
+ * Gives an unassigned message, or a reply to the administrator, to a client, as if it had been linked
+ * when it arrived (admin action).
+ */
 function assign_inbound(int $id, int $clientId): bool
 {
-    $m = row("SELECT * FROM inbound_messages WHERE id = ? AND kind = 'unassigned'", [$id]);
+    $m = row("SELECT * FROM inbound_messages WHERE id = ? AND (kind = 'unassigned' OR (kind = 'reply' AND client_id IS NULL))", [$id]);
     $c = row('SELECT * FROM clients WHERE id = ?', [$clientId]);
     if ($m === null || $c === null) {
         return false;

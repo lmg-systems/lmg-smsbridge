@@ -591,7 +591,7 @@ function admin_action(string $self, string $action): ?array
             run_inbound(5);
             return null;
         case 'inbound_delete':
-            q("DELETE FROM inbound_messages WHERE id = ? AND kind IN ('unassigned', 'sim')", [$id]);
+            q("DELETE FROM inbound_messages WHERE id = ? AND (kind IN ('unassigned', 'sim') OR (kind = 'reply' AND client_id IS NULL))", [$id]);
             return null;
         case 'cancel':
             $m = row("SELECT * FROM messages WHERE id = ? AND status IN ('queued', 'leased', 'uncertain')", [$id]);
