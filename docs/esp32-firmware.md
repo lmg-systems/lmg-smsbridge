@@ -1,6 +1,6 @@
 # ESP32 firmware — specification
 
-Status: **draft for review** · target version `esp32-0.1.0`
+Status: **built** (`firmware/esp32/`) · version `esp32-0.2.0`
 
 An ESP32 board with a 4G (LTE Cat-1) modem can replace the Android phone as an
 LG-smsBridge sending device. To the server it is just another phone: it speaks the
@@ -25,7 +25,6 @@ server ◀── HTTPS over Wi-Fi ── ESP32 ── UART / AT commands ── 
 
 **Non-goals (first version)**
 
-- Receiving SMS for clients (inbound) — not in the protocol yet.
 - Voice calls, GNSS, camera, battery or solar features of some boards.
 - Several SIM cards per board.
 
@@ -279,6 +278,25 @@ TP-Status, find the message by TP-MR:
 No `AT+CNMA` with `AT+CSMS=0` (tested on the A7670E). Unknown TP-MR → ignore and log.
 This is the same mapping as the Android app.
 
+### 8.5 Received SMS
+
+Replies and other SMS sent to the board's SIM go to the server as the Android app sends them
+(`POST /device/v1/inbound`, [protocol.md §3](protocol.md)):
+
+- With `AT+CNMI=1,1,…` each SMS is stored on the modem and announced with `+CMTI`. The
+  modem's storage is the queue: a message is deleted (`AT+CMGD`) only once the server lists
+  it in `accepted`, so nothing is lost without network or across a restart.
+- On `+CMTI`, at start and every 5 minutes, the board lists the stored messages
+  (`AT+CMGL=4` in PDU mode, storages `ME` and `SM`), decodes each SMS-DELIVER (GSM 7-bit,
+  UCS-2, named senders) and joins the parts of long messages (8- and 16-bit references).
+  A long message with a part missing waits up to 30 minutes for it, then goes as it is.
+- `id` = first 32 hex of SHA-256(`sender|operator time stamp in seconds|text`), as on
+  Android; `from_e164` is the sender when the number is international, else empty (the
+  server applies `default_country_code`); `sim` is 1.
+- Up to 20 per request, after the pending status reports and before asking for work.
+  `"inbound": false` in an answer (forwarding off for this device on the server): the stored
+  messages are deleted without sending, as on Android.
+
 ## 9. Robustness
 
 - **Task watchdog** on the main loop (60 s) and the modem task; a hang reboots the board.
@@ -330,7 +348,6 @@ parsing.
 - **Cellular data fallback**: use the modem's own LTE data connection when Wi-Fi is down
   (costs mobile data; off by default).
 - **Second Wi-Fi network**.
-- **Inbound SMS** to the server (needs a protocol extension).
 
 ## 13. Open points
 

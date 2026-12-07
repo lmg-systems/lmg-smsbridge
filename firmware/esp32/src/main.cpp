@@ -1,0 +1,501 @@
+// LG-smsBridge ESP32 firmware: the board behaves as a sending phone (docs/esp32-firmware.md §6).
+#include <Arduino.h>
+#include <ArduinoJson.h>
+#include <WiFi.h>
+#include <esp_task_wdt.h>
+#include <time.h>
+#include "api.h"
+#include "app.h"
+#include "board.h"
+#include "config.h"
+#include "inbound.h"
+#include "reports.h"
+#include "sms_pdu.h"
+
+AppState app;
+Modem modem;
+
+static volatile bool reportArrived = false;
+static volatile bool inboundDue = true;  // look for received SMS on the modem
+static bool inboundOn = true;           // the server forwards received SMS for this device
+static uint32_t lastInboundSweep = 0;
+static uint32_t backoffMs = 0;
+static uint32_t lastRefresh = 0, unregisteredSince = 0, lastHello = 0, lastSend = 0, wifiDownSince = 0;
+static int powerCycles = 0;
+static String resetNote;
+
+static String appVersion() { return String("esp32-") + FW_VERSION; }
+
+// ---------------------------------------------------------------- background work
+
+static void checkButton() {
+    static uint32_t down = 0;
+    bool pressed = digitalRead(BOOT_BUTTON) == LOW;
+    if (pressed && !down) down = millis();
+    if (!pressed && down) {
+        uint32_t held = millis() - down;
+        down = 0;
+        if (held >= 15000) {
+            Serial.println("[button] factory reset");
+            cfg.factoryReset();
+            reports::setSendingNote("");
+            ESP.restart();
+        } else if (held >= 5000) {
+            portalOpen("button");
+        }
+    }
+}
+
+void service() {
+    esp_task_wdt_reset();
+    modem.poll();
+    portalLoop();
+    checkButton();
+    if (!cfg.wifiSsid.isEmpty()) {
+        if (WiFi.status() == WL_CONNECTED) {
+            wifiDownSince = 0;
+        } else {
+            if (!wifiDownSince) wifiDownSince = millis();
+            if (millis() - wifiDownSince > 10UL * 60 * 1000 && !portalIsOpen()) portalOpen("no Wi-Fi for 10 minutes");
+        }
+    }
+}
+
+void waitMs(uint32_t ms) {
+    uint32_t t = millis();
+    while (millis() - t < ms) {
+        service();
+        if (reportArrived) return;
+        delay(10);
+    }
+}
+
+bool clockSet() { return time(nullptr) > 1700000000; }
+
+bool connectWifi(uint32_t timeoutMs) {
+    if (WiFi.status() == WL_CONNECTED) return true;
+    if (cfg.wifiSsid.isEmpty()) return false;
+    WiFi.begin(cfg.wifiSsid.c_str(), cfg.wifiPass.c_str());
+    uint32_t t = millis();
+    while (WiFi.status() != WL_CONNECTED && millis() - t < timeoutMs) {
+        esp_task_wdt_reset();
+        delay(100);
+    }
+    return WiFi.status() == WL_CONNECTED;
+}
+
+String infoLine() {
+    String s;
+    if (modem.registered) s = modem.tech + " " + modem.op + ", RSSI " + String(modem.rssiDbm()) + " dBm";
+    else s = "no mobile network (SIM " + modem.simState + ")";
+    if (WiFi.status() == WL_CONNECTED) s += ", Wi-Fi " + String(WiFi.RSSI()) + " dBm";
+    uint32_t up = millis() / 1000;
+    s += ", up ";
+    if (up >= 86400) s += String(up / 86400) + " d ";
+    s += String(up / 3600 % 24) + " h";
+    if (!modem.model.isEmpty()) s += ", " + modem.model;
+    if (!resetNote.isEmpty()) s += ", " + resetNote;
+    return s.substring(0, 255);
+}
+
+// ---------------------------------------------------------------- talking to the server
+
+enum Outcome { OK_, RETRY, STOP };
+
+// Common handling of answers that are not 200 (§6 table). Returns what the caller should do.
+static Outcome handleHttp(const HttpResult& r) {
+    if (r.code == 200) {
+        app.lastContact = millis();
+        backoffMs = 0;
+        return OK_;
+    }
+    String err = apiErrorText(r);
+    if (r.code == 0 || r.code >= 500) {
+        app.lastError = err;
+        app.serverState = "cannot reach the server";
+        backoffMs = backoffMs ? min<uint32_t>(backoffMs * 2, 60000) : 5000;
+        Serial.printf("[api] %s, retry in %lu s\n", err.c_str(), (unsigned long)(backoffMs / 1000));
+        return RETRY;
+    }
+    app.lastContact = millis();
+    if (r.code == 401) {
+        app.lastError = "the server no longer accepts this device (removed or paired again): pair it again";
+        app.serverState = "not paired";
+        cfg.token = "";
+        cfg.save();
+        app.stopped = true;
+        portalOpen("token refused");
+        return STOP;
+    }
+    if (r.code == 403 && err.startsWith("HTTPS required")) {
+        app.lastError = err;
+        app.stopped = true;
+        portalOpen("https required");
+        return STOP;
+    }
+    if (r.code == 403) {
+        app.serverState = "suspended on the server";
+        app.lastError = err;
+        JsonDocument d;
+        int wait = 60;
+        if (!deserializeJson(d, r.body) && d["retry_after"].is<int>()) wait = d["retry_after"].as<int>();
+        backoffMs = (uint32_t)constrain(wait, 5, 600) * 1000;
+        return RETRY;
+    }
+    if (r.code == 429) {
+        app.lastError = err;
+        backoffMs = (uint32_t)constrain(r.retryAfter > 0 ? r.retryAfter : 60, 5, 900) * 1000;
+        return RETRY;
+    }
+    if (r.code >= 300 && r.code < 400) {
+        String https = cfg.server;
+        https.replace("http://", "https://");
+        if (cfg.server.startsWith("http://") && r.location.startsWith(https)) {
+            Serial.println("[api] the server moved to https://; address updated");
+            cfg.server = https;
+            cfg.save();
+            return RETRY;
+        }
+        app.lastError = "the server redirects to " + r.location + ": correct the address";
+        app.stopped = true;
+        portalOpen("redirect");
+        return STOP;
+    }
+    app.lastError = err;
+    backoffMs = 30000;
+    return RETRY;
+}
+
+String pairNow(const String& code, bool& ok) {
+    ok = false;
+    String bad = checkServerAddress(cfg.server);
+    if (!bad.isEmpty()) return "Server address: " + bad;
+    if (!connectWifi(20000)) return "Cannot join the Wi-Fi network \"" + cfg.wifiSsid + "\": check the name and password";
+    if (cfg.server.startsWith("https://")) {
+        for (int i = 0; i < 100 && !clockSet(); i++) { esp_task_wdt_reset(); delay(100); }
+        if (!clockSet()) return "The clock is not set yet (no answer from the time servers); try again in a minute";
+    }
+    JsonDocument d;
+    d["code"] = code;
+    d["name"] = cfg.name;
+    d["device_key"] = deviceKey;
+    d["app_version"] = appVersion();
+    String body;
+    serializeJson(d, body);
+    HttpResult r = apiPost(cfg.server, "/device/v1/pair", body, "");
+    if (r.code >= 300 && r.code < 400) return "The server redirects to " + r.location + ": use that address";
+    if (r.code != 200) return apiErrorText(r);
+    JsonDocument a;
+    if (deserializeJson(a, r.body) || !a["token"].is<const char*>()) return "Unexpected answer from the server";
+    cfg.token = a["token"].as<String>();
+    cfg.alias = a["alias"] | "";
+    if (a["name"].is<const char*>()) cfg.name = a["name"].as<String>();
+    cfg.save();
+    app.stopped = false;
+    app.needHello = true;
+    app.lastError = "";
+    app.lastContact = millis();
+    app.serverState = "paired";
+    ok = true;
+    String as = cfg.alias.isEmpty() ? String("") : " — alias \"" + cfg.alias + "\" on the server";
+    return "Paired as \"" + cfg.name + "\"" + as;
+}
+
+static bool hello() {
+    JsonDocument d;
+    d["name"] = cfg.name;
+    d["device_key"] = deviceKey;
+    d["app_version"] = appVersion();
+    String body;
+    serializeJson(d, body);
+    HttpResult r = apiPost(cfg.server, "/device/v1/hello", body, cfg.token);
+    lastHello = millis();
+    if (handleHttp(r) != OK_) return false;
+    JsonDocument a;
+    if (!deserializeJson(a, r.body)) {
+        String alias = a["alias"] | "";
+        if (alias != cfg.alias) { cfg.alias = alias; cfg.save(); }
+        if (a["inbound"].is<bool>()) inboundOn = a["inbound"].as<bool>();
+    }
+    app.needHello = false;
+    app.serverState = "connected";
+    return true;
+}
+
+// Sends the waiting reports, oldest first. False = not all sent (do not ask for work).
+static bool flushReports() {
+    while (!reports::pending().empty()) {
+        const Report rep = reports::pending().front();
+        JsonDocument d;
+        d["status"] = rep.status;
+        if (!rep.error.isEmpty()) d["error"] = rep.error;
+        String body;
+        serializeJson(d, body);
+        HttpResult r = apiPost(cfg.server, "/device/v1/messages/" + rep.id + "/status", body, cfg.token);
+        if (r.code == 400 || r.code == 404 || r.code == 409) {
+            Serial.printf("[report] %s %s dropped (HTTP %d)\n", rep.id.c_str(), rep.status.c_str(), r.code);
+            app.lastContact = millis();
+            reports::removeFirst();
+            continue;
+        }
+        if (handleHttp(r) != OK_) return false;
+        Serial.printf("[report] %s %s\n", rep.id.c_str(), rep.status.c_str());
+        reports::removeFirst();
+        service();
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------- sending
+
+static void sendMessage(const String& id, const String& to, const String& text) {
+    smspdu::Split s = smspdu::split(std::string(text.c_str()));
+    reports::setSendingNote(id);
+    String status = "sent", error;
+    if (!s.ok || s.parts.empty()) {
+        status = "failed";
+        error = s.ok ? "empty text" : "invalid text";
+    } else {
+        int total = (int)s.parts.size();
+        int ref = cfg.smsRef = (cfg.smsRef + 1) & 0xFF;
+        if (total > 1) cfg.save();
+        int mr = -1;
+        for (int i = 0; i < total; i++) {
+            smspdu::Pdu pdu;
+            if (!smspdu::buildSubmit(std::string(to.c_str()), s.parts[i], s.gsm, i == total - 1, ref, total, i + 1, pdu)) {
+                status = "failed";
+                error = "invalid number or text";
+                break;
+            }
+            uint32_t gap = millis() - lastSend;
+            if (gap < 1000) delay(1000 - gap);
+            String err;
+            Modem::Send res = modem.sendPdu(pdu.hex.c_str(), pdu.tpduLen, mr, err);
+            lastSend = millis();
+            if (res != Modem::SENT) {
+                status = "failed";
+                error = i > 0 ? err + " (part " + String(i + 1) + " of " + String(total) + ")" : err;
+                break;
+            }
+        }
+        if (status == "sent") {
+            reports::rememberMr(mr, id);
+            app.sentToday += total;
+        }
+    }
+    reports::add(id, status, error);
+    reports::setSendingNote("");
+    Serial.printf("[sms] %s → %s %s%s\n", id.c_str(), status.c_str(), error.c_str(), s.ok ? "" : "");
+}
+
+static void onDeliveryReport(int mr, int st) {
+    if (st >= 0x20 && st <= 0x3F) return;  // still trying; a final report follows
+    String id = reports::idForMr(mr, true);
+    if (id.isEmpty()) {
+        Serial.printf("[report] delivery report for unknown mr %d\n", mr);
+        return;
+    }
+    if (st < 0x20) reports::add(id, "delivered");
+    else {
+        char e[24];
+        snprintf(e, sizeof e, "TP-Status 0x%02X", st);
+        reports::add(id, "undelivered", e);
+    }
+    reportArrived = true;
+}
+
+// Received SMS: sent to the server, then deleted from the modem once the server has them.
+// False = the server could not be reached (do not ask for work now).
+static bool forwardInbound() {
+    if (millis() - lastInboundSweep > 5UL * 60 * 1000) inboundDue = true;  // in case a +CMTI was missed
+    if (!inboundDue || !modem.alive) return true;
+    inboundDue = false;
+    lastInboundSweep = millis();
+    std::vector<InboundSms> list = inbound::collect(modem);
+    if (list.empty()) return true;
+    if (!inboundOn) {  // forwarding switched off on the server: the messages are dropped, as on Android
+        for (auto& s : list) inbound::remove(modem, s);
+        Serial.printf("[inbound] %u SMS dropped (forwarding is off for this device)\n", (unsigned)list.size());
+        return true;
+    }
+    for (size_t start = 0; start < list.size(); start += 20) {
+        JsonDocument d;
+        JsonArray arr = d["messages"].to<JsonArray>();
+        size_t end = min(list.size(), start + 20);
+        time_t now = time(nullptr);
+        for (size_t i = start; i < end; i++) {
+            JsonObject o = arr.add<JsonObject>();
+            o["id"] = list[i].id;
+            o["from"] = list[i].from;
+            o["from_e164"] = list[i].fromE164;
+            o["text"] = list[i].text;
+            o["received_at"] = clockSet() ? (long long)now : list[i].sentAt;
+            o["parts"] = list[i].parts;
+            o["sim"] = 1;
+        }
+        String body;
+        serializeJson(d, body);
+        HttpResult r = apiPost(cfg.server, "/device/v1/inbound", body, cfg.token);
+        JsonDocument a;
+        bool parsed = !deserializeJson(a, r.body);
+        if (parsed && (r.code == 200 || r.code == 429)) {
+            int n = 0;
+            for (JsonVariant id : a["accepted"].as<JsonArray>()) {
+                for (size_t i = start; i < end; i++) {
+                    if (list[i].id == id.as<String>()) { inbound::remove(modem, list[i]); n++; }
+                }
+            }
+            if (a["inbound"].is<bool>()) inboundOn = a["inbound"].as<bool>();
+            Serial.printf("[inbound] %d SMS forwarded\n", n);
+        }
+        if (handleHttp(r) != OK_) {
+            inboundDue = true;  // try again after the back-off
+            return false;
+        }
+    }
+    return true;
+}
+
+// Registration and modem health (§6, §9). True when the modem can send now.
+static bool modemReady() {
+    if (millis() - lastRefresh > 15000 || lastRefresh == 0) {
+        lastRefresh = millis();
+        if (!modem.simReady) modem.setup(cfg.simPin);
+        else modem.refresh();
+        if (modem.registered) {
+            unregisteredSince = 0;
+            powerCycles = 0;
+        } else if (!unregisteredSince) {
+            unregisteredSince = millis();
+        }
+        bool hung = modem.timeoutsInRow >= 3;
+        bool lost = unregisteredSince && millis() - unregisteredSince > 10UL * 60 * 1000 && !modem.pinRejected;
+        if (hung || lost) {
+            if (++powerCycles > 3) {
+                Serial.println("[modem] three power cycles did not help: restarting the board");
+                ESP.restart();
+            }
+            modem.powerCycle();
+            modem.timeoutsInRow = 0;
+            unregisteredSince = millis();
+            modem.setup(cfg.simPin);
+        }
+    }
+    return modem.registered;
+}
+
+static void askForWork() {
+    JsonDocument d;
+    d["app_version"] = appVersion();
+    d["info"] = infoLine();
+    JsonObject n = d["network"].to<JsonObject>();
+    n["operator"] = modem.op;
+    n["type"] = modem.tech;
+    n["signal"] = modem.level();
+    String body;
+    serializeJson(d, body);
+    HttpResult r = apiPost(cfg.server, "/device/v1/next", body, cfg.token);
+    if (handleHttp(r) != OK_) return;
+    resetNote = "";  // told once
+    app.serverState = "connected";
+    JsonDocument a;
+    if (deserializeJson(a, r.body)) {
+        backoffMs = 5000;
+        return;
+    }
+    if (a["inbound"].is<bool>()) inboundOn = a["inbound"].as<bool>();
+    JsonObject m = a["message"];
+    if (m.isNull()) {
+        int wait = a["retry_after"] | 5;
+        backoffMs = (uint32_t)constrain(wait, 1, 300) * 1000;
+        return;
+    }
+    sendMessage(m["id"].as<String>(), m["to"].as<String>(), m["text"].as<String>());
+    backoffMs = 0;  // report, then ask again at once
+}
+
+// ---------------------------------------------------------------- start and loop
+
+void setup() {
+    Serial.begin(115200);
+    delay(300);
+    esp_task_wdt_config_t w = {.timeout_ms = 60000, .idle_core_mask = 0, .trigger_panic = true};
+    if (esp_task_wdt_reconfigure(&w) != ESP_OK) esp_task_wdt_init(&w);  // the core usually starts it
+    esp_task_wdt_add(NULL);
+    pinMode(BOOT_BUTTON, INPUT_PULLUP);
+
+    esp_reset_reason_t rr = esp_reset_reason();
+    if (rr == ESP_RST_BROWNOUT) resetNote = "last reset: brownout";
+    else if (rr == ESP_RST_TASK_WDT || rr == ESP_RST_INT_WDT || rr == ESP_RST_WDT) resetNote = "last reset: watchdog";
+    else if (rr == ESP_RST_PANIC) resetNote = "last reset: crash";
+
+    deviceKey = makeDeviceKey();
+    cfg.load();
+    if (cfg.portalPass.isEmpty()) {
+        cfg.portalPass = randomPassword(10);
+        cfg.save();
+    }
+    if (cfg.name.isEmpty()) {
+        cfg.name = "ESP32 " + deviceKey.substring(deviceKey.length() - 4);
+        cfg.save();
+    }
+    Serial.printf("\nLG-smsBridge ESP32 %s on %s\n", FW_VERSION, BOARD_NAME);
+    Serial.printf("device key: %s\n", deviceKey.c_str());
+    Serial.printf("configuration Wi-Fi: LG-smsBridge-%s  password: %s\n",
+                  deviceKey.substring(deviceKey.length() - 4).c_str(), cfg.portalPass.c_str());
+    Serial.printf("server: %s  token: %s  reset reason: %d\n", cfg.server.isEmpty() ? "(none)" : cfg.server.c_str(),
+                  maskSecret(cfg.token).c_str(), (int)rr);
+
+    reports::load();
+    String note = reports::sendingNote();
+    if (!note.isEmpty()) {
+        Serial.printf("[sms] %s was being sent when the board stopped: reported uncertain\n", note.c_str());
+        reports::add(note, "uncertain", "the device restarted while sending");
+        reports::setSendingNote("");
+    }
+
+    WiFi.persistent(false);
+    WiFi.mode(WIFI_STA);
+    WiFi.setHostname(("lg-smsbridge-" + deviceKey.substring(deviceKey.length() - 4)).c_str());
+    WiFi.setAutoReconnect(true);
+    if (!cfg.wifiSsid.isEmpty()) WiFi.begin(cfg.wifiSsid.c_str(), cfg.wifiPass.c_str());
+    configTzTime("UTC0", "pool.ntp.org", "time.google.com");
+    if (cfg.wifiSsid.isEmpty() || cfg.token.isEmpty()) portalOpen("not set up");
+
+    modem.feed = [] { esp_task_wdt_reset(); };
+    modem.onReport = onDeliveryReport;
+    modem.onSms = [] { inboundDue = true; reportArrived = true; };  // ends a wait: forward it at once
+    modem.begin();
+    if (modem.powerOn()) {
+        modem.setup(cfg.simPin);
+        Serial.printf("[modem] %s %s, SIM %s, %s %s, CSQ %d\n", modem.model.c_str(), modem.revision.c_str(),
+                      modem.simState.c_str(), modem.tech.c_str(), modem.op.c_str(), modem.csq);
+    }
+    lastRefresh = millis();
+}
+
+void loop() {
+    service();
+    reportArrived = false;
+    if (cfg.token.isEmpty() || app.stopped || cfg.server.isEmpty()) { waitMs(500); return; }
+    if (WiFi.status() != WL_CONNECTED) { app.serverState = "no Wi-Fi"; waitMs(1000); return; }
+    if (cfg.server.startsWith("https://") && !clockSet()) { waitMs(500); return; }
+
+    if (backoffMs) {
+        uint32_t b = backoffMs;
+        backoffMs = 0;
+        waitMs(b);
+        if (reportArrived) return;  // a delivery report: send it at once, the loop comes back here
+    }
+    if (app.needHello && !hello()) return;
+    if (!flushReports()) return;
+    if (!forwardInbound()) return;
+    if (!modemReady()) {
+        // Not taking work: keep in touch with hello every minute, so the server sees the device.
+        app.serverState = "no mobile network";
+        if (millis() - lastHello > 60000) hello();
+        backoffMs = 5000;
+        return;
+    }
+    askForWork();
+}
