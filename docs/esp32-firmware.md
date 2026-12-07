@@ -48,6 +48,21 @@ Each board is one PlatformIO environment; pins and the modem power sequence live
 and SMS (e.g. **A7670E-LNXY-UBL**). The firmware reads the module's revision at start-up
 (`AT+CGMR`, `ATI`) and reports it in `info`; acceptance test T1 (§11) is sending one SMS.
 
+**Board A as received (checked 2026-12-07):** `ATI` → Model **A7670E-FASE** (the variant with
+voice and SMS; `+GCAP: +CGSM`), revision `A7670M7_V1.11.1`, `AT+CGMR` → `A011B09A7670M7_F`.
+The label shows only the part number, so the model must be read with `ATI`.
+
+**Power-on sequence that works on board A** (as in LilyGO's examples):
+
+1. DTR (14) low.
+2. RESET (27): high 100 ms, low 2600 ms, high.
+3. UART at 115200, ESP32 RX = 25, TX = 26.
+4. PWRKEY (4): **one** pulse, high 100 ms, then low. Do not pulse again while waiting: a
+   second pulse can switch the modem off.
+5. The modem announces `*ATREADY: 1` about 6.3 s later, then `+CPIN: …`.
+6. Wait a few more seconds before SIM and network commands: right after `*ATREADY`, `ATI`
+   and `AT+CPIN?` time out while the SIM is still being detected.
+
 Power: a USB supply of at least 5 V / 2 A. LTE modems draw current peaks well above
 1 A; a weak supply shows up as modem resets or brown-outs (logged, see §9).
 
@@ -311,7 +326,8 @@ parsing.
 
 ## 13. Open points
 
-1. Confirm SMS support of the bought A7670E unit (module label must not say LNXY-UBL; T1).
+1. ~~Confirm SMS support of the bought A7670E unit~~ — it is an A7670E-FASE (with SMS); T1
+   (sending one SMS) still to do with a SIM.
 2. Waveshare ESP32-S3 A7670E pins (UART, PWRKEY, RESET) from its schematic.
 3. Whether `AT+CNMA` is needed for `+CDS` on the A7670E (check with the AT manual on the
    first unit).
