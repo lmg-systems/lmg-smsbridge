@@ -215,11 +215,19 @@ ATE0          echo off
 AT+CMEE=2     verbose errors
 AT+CPIN?      READY (else: enter sim_pin if set; never retry a wrong PIN)
 AT+CMGF=0     PDU mode
-AT+CSMS=1     phase 2+ (delivery reports routed to the terminal)
-AT+CNMI=2,1,0,1,0   new SMS stored and notified; delivery reports as +CDS unsolicited
+AT+CSMS=0     no acknowledgement needed for delivery reports (no AT+CNMA)
+AT+CNMI=1,1,0,1,0   new SMS stored and notified (+CMTI); delivery reports as +CDS unsolicited
 AT+CPMS="ME","ME","ME"
 AT+CGMR / ATI module revision → info
 ```
+
+On the A7670E-FASE (A011B09A7670M7_F) `AT+CNMI=2,1,0,1,0` is refused with
+`+CMS ERROR: Operation not allowed`, whether `AT+CSMS` is 0 or 1: with `<ds>=1` the modem
+only accepts `<mode>=1`. With `<mode>=1` an indication that arrives while the link is
+busy (for example during `AT+CMGS`) is dropped, so a `+CDS` can be lost in that window;
+the message then stays `sent`. If that turns out to matter, `AT+CNMI=2,1,0,2,0` (also
+accepted) stores the report and announces it with `+CDSI: "SM",<index>`, to be read with
+`AT+CMGR` and deleted.
 
 ### 8.2 Encoding and splitting (`sms_pdu`)
 
@@ -268,7 +276,7 @@ TP-Status, find the message by TP-MR:
 | 0x20–0x3F | still trying — ignore (a final report may follow) |
 | 0x40 and above | `undelivered`, `error` = `TP-Status 0x..` |
 
-Acknowledge with `AT+CNMA` if the modem requires it. Unknown TP-MR → ignore and log.
+No `AT+CNMA` with `AT+CSMS=0` (tested on the A7670E). Unknown TP-MR → ignore and log.
 This is the same mapping as the Android app.
 
 ## 9. Robustness
@@ -326,10 +334,11 @@ parsing.
 
 ## 13. Open points
 
-1. ~~Confirm SMS support of the bought A7670E unit~~ — it is an A7670E-FASE (with SMS); T1
-   (sending one SMS) still to do with a SIM.
+1. ~~Confirm SMS support of the bought A7670E unit~~ — it is an A7670E-FASE (with SMS);
+   T1 passed (one SMS sent in text mode and received).
 2. Waveshare ESP32-S3 A7670E pins (UART, PWRKEY, RESET) from its schematic.
-3. Whether `AT+CNMA` is needed for `+CDS` on the A7670E (check with the AT manual on the
-   first unit).
-4. Whether the operator returns delivery reports for the SIM in use (some do not; then
-   `sent` is the last status).
+3. ~~Whether `AT+CNMA` is needed for `+CDS` on the A7670E~~ — not with `AT+CSMS=0` and
+   `AT+CNMI=1,1,0,1,0` (§8.1): the report arrived without it.
+4. ~~Whether the operator returns delivery reports~~ — yes on the NOS network: `+CDS` with
+   status 0 about 3 s after sending. Other operators may differ; without a report, `sent`
+   is the last status.
