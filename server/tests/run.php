@@ -28,6 +28,7 @@ putenv("SMSBRIDGE_CONFIG=$cfgFile");
 require dirname(__DIR__) . '/src/bootstrap.php';
 require dirname(__DIR__) . '/src/queue.php';
 require dirname(__DIR__) . '/src/inbound.php';
+require dirname(__DIR__) . '/src/admin.php';  // its helpers are checked directly too
 ensure_schema();
 
 $port = 18000 + getmypid() % 1000;
@@ -136,12 +137,18 @@ try {
     check($c === 401, 'bad token → 401');
 
     [$c, , $j] = http('POST', "$base/device/v1/next", ['info' => 'battery 90%',
-        'network' => ['operator' => 'Carrier', 'type' => 'LTE', 'signal' => 9]], $tok);
+        'network' => ['operator' => 'Carrier', 'type' => 'LTE', 'signal' => 9, 'dbm' => -71, 'wifi_dbm' => 'x']], $tok);
     check($c === 200 && $j['message']['id'] === $kid && $j['message']['text'] === 'Código: 123456'
         && $j['message']['to'] === '+351912345678' && $j['message']['client'] === 'myapp', 'next → first message (FIFO, UTF-8), with its client');
     $dv = row("SELECT * FROM devices WHERE name = 'Teste'");
     check($dv['operator'] === 'Carrier' && $dv['net_type'] === 'LTE' && (int) $dv['signal_level'] === 4,
         'next stores the mobile network (signal capped at 4)');
+    check((int) $dv['rssi_dbm'] === -71 && $dv['wifi_dbm'] === null, 'next stores the dBm values it gets, ignores bad ones');
+    $html = \SmsBridge\network_html($dv);
+    check(str_contains($html, 'Mobile signal 4/4, -71 dBm') && str_contains($html, 'Carrier · LTE') && !str_contains($html, 'Wi-Fi')
+        && \SmsBridge\app_label('1.1.2') === 'android 1.1.2' && \SmsBridge\app_label('esp32-0.3.0') === 'esp32 0.3.0'
+        && \SmsBridge\when_2lines(mktime(20, 38, 0, 12, 7, 2025)) === "Dec 7\n20:38",
+        'phones table: signal bars with dBm tooltip, app label, date and time on two lines');
     check(isset($j['phone']['limit_day'], $j['phone']['used_day'], $j['phone']['min_interval']) && $j['phone']['used_day'] === 1
         && $j['server_version'] === \SmsBridge\VERSION, 'next answers with the phone\'s limits and usage');
     check(($j['clients'][0]['username'] ?? '') === 'myapp', 'next lists the clients this phone serves');

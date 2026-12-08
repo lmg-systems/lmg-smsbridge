@@ -18,7 +18,7 @@ function h(mixed $s): string
 
 function fmt_time(mixed $t): string
 {
-    return $t === null ? '—' : date('M j, g:i A', (int) $t);
+    return $t === null ? '—' : date('M j, H:i', (int) $t);
 }
 
 function when(mixed $t): string
@@ -665,6 +665,65 @@ function network_label(array $d): string
     return implode(' · ', $parts);
 }
 
+/** Four signal bars, level 0–4, with the details as a tooltip. $wifi: the Wi-Fi fan instead of bars. */
+function signal_icon(?int $level, string $title, bool $wifi = false): string
+{
+    $lv = max(0, min(4, (int) $level));
+    if ($wifi) {
+        $arcs = ['M1 4.2a10.5 10.5 0 0 1 14 0', 'M3.4 6.7a7 7 0 0 1 9.2 0', 'M5.8 9.1a3.4 3.4 0 0 1 4.4 0'];
+        $svg = '';
+        foreach ($arcs as $i => $d) {
+            $svg .= '<path d="' . $d . '" class="' . ($lv >= 3 - $i ? 'on' : '') . '"/>';
+        }
+        $svg .= '<circle cx="8" cy="11.2" r="1.1" class="on dotc"/>';
+        return '<span class="sig wifi" title="' . h($title) . '" role="img" aria-label="' . h($title) . '"><svg viewBox="0 0 16 12" width="16" height="12">'
+            . $svg . '</svg></span>';
+    }
+    $svg = '';
+    foreach ([[0, 8, 4], [4.5, 5.5, 6.5], [9, 3, 9], [13.5, 0, 12]] as $i => [$x, $y, $hgt]) {
+        $svg .= '<rect x="' . $x . '" y="' . $y . '" width="3" height="' . $hgt . '" rx="1" class="' . ($i < $lv ? 'on' : '') . '"/>';
+    }
+    return '<span class="sig" title="' . h($title) . '" role="img" aria-label="' . h($title) . '"><svg viewBox="0 0 17 12" width="17" height="12">'
+        . $svg . '</svg></span>';
+}
+
+/**
+ * The phone's network line for the phones table: signal bars, operator and type, and for the ESP32 board its
+ * Wi-Fi; the dBm values as tooltips ("" = nothing reported).
+ */
+function network_html(array $d): string
+{
+    $parts = array_filter([(string) ($d['operator'] ?? ''), (string) ($d['net_type'] ?? '')]);
+    $html = '';
+    if (($d['signal_level'] ?? null) !== null) {
+        $dbm = ($d['rssi_dbm'] ?? null) !== null ? ', ' . (int) $d['rssi_dbm'] . ' dBm' : '';
+        $html .= signal_icon((int) $d['signal_level'], 'Mobile signal ' . (int) $d['signal_level'] . '/4' . $dbm) . ' ';
+    }
+    $html .= h(implode(' · ', $parts));
+    if (($d['wifi_dbm'] ?? null) !== null) {
+        $w = (int) $d['wifi_dbm'];
+        $lv = $w >= -55 ? 3 : ($w >= -67 ? 2 : ($w >= -80 ? 1 : 0));
+        $html .= ' · ' . signal_icon($lv, "Wi-Fi signal {$w} dBm", true) . ' Wi-Fi';
+    }
+    return trim($html);
+}
+
+/** "Dec 7, 8:38 PM" on two lines (date, time); "2 s ago" as it is. */
+function when_2lines(mixed $t): string
+{
+    $s = when($t);
+    return h(preg_replace('/^([A-Z][a-z]{2} \d{1,2}), /', "$1\n", $s));
+}
+
+/** The app column: "android 1.1.2", "esp32 0.3.0" (the board sends "esp32-0.3.0"). */
+function app_label(string $v): string
+{
+    if ($v === '') {
+        return '—';
+    }
+    return preg_match('/^esp32-(.+)$/', $v, $m) ? 'esp32 ' . $m[1] : 'android ' . $v;
+}
+
 /** A red status chip on its own line under a name (e.g. "suspended"), like the "failed" status. */
 function chip(string $text, string $title = '', string $kind = 'failed'): string
 {
@@ -689,7 +748,7 @@ function flash_html(?array $flash): string
 }
 
 /** Short description of a client's or phone's limits. */
-function limits_summary(array $r, bool $withTtl): string
+function limits_summary(array $r, bool $withTtl, string $sep = ' · '): string
 {
     $parts = [];
     foreach (LIMIT_LABELS as $f => [, $unit]) {
@@ -706,7 +765,7 @@ function limits_summary(array $r, bool $withTtl): string
     if ($withTtl) {
         $parts[] = (int) $r['ttl_seconds'] > 0 ? 'expires ' . duration((int) $r['ttl_seconds']) : 'never expires';
     }
-    return $parts ? implode(' · ', $parts) : 'no limits';
+    return $parts ? implode($sep, $parts) : 'no limits';
 }
 
 function duration(int $s): string
@@ -930,11 +989,11 @@ function live_parts(string $self): array
         $phones .= '<tr' . (!$d['active'] ? ' class="inactive"' : '') . '><td class="edit"><a class="btn" href="' . h(device_url($self, $d)) . '">Edit</a></td><td>'
             . h(device_label($d)) . ($d['alias'] !== '' ? '<small class="sub">' . h($d['name']) . '</small>' : '')
             . (!$d['active'] ? chip('suspended') : '')
-            . ($d['active'] && (int) $d['paused'] ? chip('paused', 'Paused in the app: it takes no messages until resumed there', 'paused') : '')
-            . '</td><td class="nowrap"><span class="dot ' . ($online ? 'on' : 'off') . '"></span>' . when($seen)
-            . '</td><td class="opt">' . h($d['info']) . (network_label($d) !== '' ? '<small class="sub">' . h(network_label($d)) . '</small>' : '')
-            . '</td><td class="opt">' . h($d['app_version']) . '</td><td class="lim">'
-            . limits_summary($d, false) . '</td><td class="opt lim">'
+            . ($d['active'] && (int) $d['paused'] ? chip('paused', 'Paused on the phone or board: it takes no messages until resumed there', 'paused') : '')
+            . '</td><td class="seen"><span class="dot ' . ($online ? 'on' : 'off') . '"></span>' . nl2br(when_2lines($seen), false)
+            . '</td><td class="opt">' . h($d['info']) . (network_html($d) !== '' ? '<small class="sub net">' . network_html($d) . '</small>' : '')
+            . '</td><td class="opt">' . h(app_label((string) $d['app_version'])) . '</td><td class="lim">'
+            . limits_summary($d, false, '<br>') . '</td><td class="opt lim">'
             . ($d['clients_restricted'] ? count(linked_ids('device_id', (int) $d['id'])) . ' clients only' : 'all clients')
             . ((int) $d['priority'] === 2 ? ' · backup after ' . duration((int) $d['backup_delay']) : '')
             . ((int) $d['weight'] !== 1 ? ' · weight ' . (int) $d['weight'] : '')
@@ -1271,7 +1330,7 @@ function messages_table(string $self, array $rows, bool $full, bool $portal = fa
             . '<td class="opt">' . (int) $m['parts'] . '</td><td><span class="st ' . h($m['status']) . '">'
             . h(STATUS_LABELS[$m['status']] ?? $m['status']) . '</span></td><td class="opt">' . (int) $m['attempts'] . '</td>'
             . ($full ? '<td class="nowrap">' . fmt_time($m['sent_at'])
-                . ($m['delivered_at'] !== null ? '<small class="sub">delivered ' . date('g:i A', (int) $m['delivered_at']) . '</small>' : '')
+                . ($m['delivered_at'] !== null ? '<small class="sub">delivered ' . date('H:i', (int) $m['delivered_at']) . '</small>' : '')
                 . '</td>' : '')
             . ($showText ? '<td class="intext">' . (($t = unseal($m['text'])) !== null ? h($t) : '<i class="muted">—</i>') . '</td>' : '')
             . '<td class="errtxt">' . error_cell((string) $m['error']) . '</td>' . ($portal ? '' : '<td>'
@@ -1436,7 +1495,7 @@ function page(string $title, string $body): void
         . '@media(max-width:700px){section p.oneline{white-space:normal}}'
         . '.stats{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin-top:16px}.stats.five{grid-template-columns:repeat(5,1fr)}.stats>*{display:block;background:#fff;border:1px solid var(--bd);border-radius:10px;padding:10px;text-align:center;color:var(--fg)}.stats a:hover{border-color:var(--ln)}'
         . '.stats b{display:block;font-size:22px}.stats span{color:var(--mut);font-size:13px}'
-        . '.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}.dot.on{background:var(--ok)}.dot.off{background:#c4c9d2}'
+        . '.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}.sig{display:inline-block;vertical-align:-1px;cursor:help;line-height:0}.sig rect,.sig circle{fill:currentColor;opacity:.25}.sig path{fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;opacity:.25}.sig .on{opacity:1}td.seen{white-space:nowrap}.dot.on{background:var(--ok)}.dot.off{background:#c4c9d2}'
         . '.st{padding:2px 8px;border-radius:10px;font-size:12px;background:#eef0f3;white-space:nowrap}.st.delivered,.st.sent{background:#e7f6ec;color:var(--ok)}'
         . '.st.paused{background:#fff1dc;color:#8a4b00}.st.failed,.st.expired,.st.undelivered{background:#fdecea;color:var(--err)}.st.leased{background:#e8eefc;color:var(--ac)}.st.uncertain{background:#fff1dc;color:#8a4b00}.alerts{border-left:4px solid var(--err)}.alerts h2{color:var(--err)}'
         . '.head{display:flex;justify-content:space-between;align-items:baseline}.head h2{margin-bottom:12px}'

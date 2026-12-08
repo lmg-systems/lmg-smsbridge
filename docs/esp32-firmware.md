@@ -1,6 +1,6 @@
 # ESP32 firmware — specification
 
-Status: **built** (`firmware/esp32/`) · version `esp32-0.3.0`
+Status: **built** (`firmware/esp32/`) · version `esp32-0.3.1`
 
 An ESP32 board with a 4G (LTE Cat-1) modem can replace the Android phone as an
 LG-smsBridge sending device. To the server it is just another phone: it speaks the
@@ -241,10 +241,12 @@ loop:
   `uncertain` for that id, clear the note, and send it before the first `next`. The server then
   waits and applies the client's choice instead of handing the message to another device.
 
-- `info` (≤ 255 characters), for the dashboard:
-  `LTE <operator>, RSSI -71 dBm, Wi-Fi -58 dBm, IP 10.0.0.20, up 3 d 4 h, A7670E-FASE`
-  (operator from `AT+COPS?`, access technology, `AT+CSQ`, Wi-Fi RSSI, the board's address on
-  the home network, uptime, modem revision).
+- `info` (≤ 255 characters), for the dashboard: `IP 10.0.0.20, up 3 d 4 h, A7670E-FASE`
+  (the board's address on the home network, uptime, modem model; `no mobile network (SIM …)`
+  first when not registered).
+- `network`: `{"operator", "type", "signal": 0–4, "dbm": -71, "wifi_dbm": -58}` (operator
+  from `AT+COPS?`, access technology, level and RSSI from `AT+CSQ`, Wi-Fi RSSI): the dashboard
+  shows bars and a Wi-Fi fan, with the dBm values as tooltips.
 - `app_version`: `esp32-<firmware version>`.
 - **Before asking for work**, the modem must be registered (`AT+CREG?` / `AT+CEREG?` =
   1 or 5) and the SIM ready. If not, the board does **not** call `next`, so it never takes

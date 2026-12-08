@@ -197,6 +197,11 @@ function migrations(): array
     ];
     $auto = driver() === 'sqlite' ? 'INTEGER PRIMARY KEY AUTOINCREMENT' : 'INT AUTO_INCREMENT PRIMARY KEY';
     return [
+        13 => [
+            // Signal values in dBm, when the device sends them (the ESP32 board): mobile RSSI and Wi-Fi RSSI.
+            'ALTER TABLE devices ADD COLUMN rssi_dbm INT NULL',
+            'ALTER TABLE devices ADD COLUMN wifi_dbm INT NULL',
+        ],
         12 => [
             // Last time the client sent its password in the URL (Kannel GET), shown as a warning on its page.
             'ALTER TABLE clients ADD COLUMN kannel_get_at INT NULL',

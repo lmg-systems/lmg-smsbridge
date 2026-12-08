@@ -159,7 +159,9 @@ on the server, which is shown instead of the phone's own name.
 `{"app_version": "1.0.0", "info": "battery 87%, charging", "network": {"operator": "Carrier", "type": "LTE", "signal": 3}}`
 
 `network` is optional: the operator's name, the network type (`2G`, `3G`, `LTE`, `5G`) and the
-signal level from 0 to 4, as Android reports them for the SIM used for SMS. The admin page shows them.
+signal level from 0 to 4, as Android reports them for the SIM used for SMS. The ESP32 board also
+sends `"dbm"` (mobile signal, RSSI in dBm) and `"wifi_dbm"` (its Wi-Fi signal), both optional and
+negative. The admin page shows signal bars (and a Wi-Fi fan for the board) with the dBm values as tooltips.
 
 ```json
 {"message": {"id": "9f2c…", "to": "+351912345678", "text": "Código: 123456", "client": "myapp"},
