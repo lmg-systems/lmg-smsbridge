@@ -88,7 +88,7 @@ function inbound_table(string $self, array $rows, string $mode): string
             $html .= '<td>' . inbound_chip($m['kind']) . '</td><td>' . delivery_chip($m) . '</td>';
         }
         if ($admin) {
-            $html .= '<td class="actions">';
+            $html .= '<td class="actions"><div class="rowacts">';
             if (($m['kind'] === 'unassigned' || admin_reply($m)) && $clients) {
                 $opts = '';
                 foreach ($clients as $id => $name) {
@@ -105,7 +105,7 @@ function inbound_table(string $self, array $rows, string $mode): string
             if (in_array($m['kind'], ['unassigned', 'sim'], true) || admin_reply($m)) {
                 $html .= form($self, 'inbound_delete', 'Delete', ['id' => $m['id']], 'danger');
             }
-            $html .= '</td>';
+            $html .= '</div></td>';
         }
         $html .= '</tr>' . span_row($cols, [['Text', '<span class="intext">' . inbound_text($m, $mode === 'sim') . '</span>']]);
     }

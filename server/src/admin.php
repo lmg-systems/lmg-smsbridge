@@ -705,7 +705,7 @@ function network_html(array $d): string
     if (($d['wifi_dbm'] ?? null) !== null) {
         $w = (int) $d['wifi_dbm'];
         $lv = $w >= -55 ? 3 : ($w >= -67 ? 2 : ($w >= -80 ? 1 : 0));
-        $html .= ' · ' . signal_icon($lv, "Wi-Fi signal {$w} dBm", true) . ' Wi-Fi'
+        $html .= ' &nbsp;' . signal_icon($lv, "Wi-Fi signal {$w} dBm", true) . ' Wi-Fi'
             . (($d['wifi_ip'] ?? '') !== '' ? ' · ' . h($d['wifi_ip']) : '');
     }
     return trim($html);
@@ -718,10 +718,10 @@ function when_2lines(mixed $t): string
     return h(preg_replace('/^([A-Z][a-z]{2} \d{1,2}), /', "$1\n", $s));
 }
 
-/** A date for a table cell, date and time on two lines ($relative: "2 s ago" for the last hour). */
+/** A date for a table cell: "Dec 7, 20:38" ($relative: "2 s ago" for the last hour). */
 function date_cell(mixed $t, bool $relative = true): string
 {
-    return nl2br($relative ? when_2lines($t) : h(str_replace(', ', "\n", fmt_time($t))), false);
+    return h($relative ? when($t) : fmt_time($t));
 }
 
 /** The line under a table row that spans all its columns ("Text: …", "Error: …"); "" when empty. */
@@ -1520,7 +1520,7 @@ function page(string $title, string $body): void
         . '.head{display:flex;justify-content:space-between;align-items:baseline}.head h2{margin-bottom:12px}'
         . 'td.intext{min-width:16ch;overflow-wrap:anywhere}mark{background:#fff1a8;padding:0 2px;border-radius:3px}'
         . 'label.check{display:flex;flex-direction:row;align-items:center;gap:8px;margin-bottom:4px}label.check input{height:auto}'
-        . 'form.assign{display:inline-flex;gap:6px;align-items:center}form.assign select{height:28px;padding:2px 6px;font-size:13px}tr.hasspan>td{border-bottom:0;padding-bottom:2px}tr.spanrow>td{padding-top:0;font-size:13px}tr.spanrow .spanlabel{color:var(--mut)}tr.spanrow .errtxt{color:var(--err)}tr.spanrow .errtxt .hint{color:var(--fg)}'
+        . 'form.assign{display:inline-flex;gap:6px;align-items:center}.rowacts{display:flex;justify-content:flex-end;align-items:center;gap:6px;flex-wrap:wrap}.rowacts>*{margin:0}.rowacts form{display:flex;align-items:center}form.assign select{height:28px;padding:2px 6px;font-size:13px}tr.hasspan>td{border-bottom:0;padding-bottom:2px}tr.spanrow>td{padding-top:0;font-size:13px}tr.spanrow .spanlabel{color:var(--mut)}tr.spanrow .errtxt{color:var(--err)}tr.spanrow .errtxt .hint{color:var(--fg)}'
         . 'ul.optouts{margin:0 0 8px;padding-left:18px}ul.optouts li{margin:2px 0}'
         . '.chat{display:flex;flex-direction:column;gap:8px;margin-bottom:8px}.bubble{max-width:75%;padding:8px 12px;border-radius:12px;border:1px solid var(--bd)}'
         . '.bubble small{display:block;color:var(--mut);font-size:11px;margin-top:4px}.bubble.out{align-self:flex-end;background:#e7f3ec;border-color:#c9e6d3}'
