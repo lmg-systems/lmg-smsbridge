@@ -132,15 +132,14 @@ bool connectWifi(uint32_t timeoutMs) {
 }
 
 String infoLine() {
-    // The network, signal and Wi-Fi strength go in "network" (§6); this line keeps the rest.
-    String s;
-    if (!modem.registered) s = "no mobile network (SIM " + modem.simState + "), ";
-    if (WiFi.status() == WL_CONNECTED) s += "IP " + WiFi.localIP().toString() + ", ";
+    // The network, signal, Wi-Fi strength and address go in "network" (§6); this line keeps the rest,
+    // the modem first: "A7670E-FASE, up 2 h".
+    String s = modem.model.isEmpty() ? String("modem not answering") : modem.model;
+    if (!modem.registered) s += ", no mobile network (SIM " + modem.simState + ")";
     uint32_t up = millis() / 1000;
-    s += "up ";
+    s += ", up ";
     if (up >= 86400) s += String(up / 86400) + " d ";
     s += String(up / 3600 % 24) + " h";
-    if (!modem.model.isEmpty()) s += ", " + modem.model;
     if (!resetNote.isEmpty()) s += ", " + resetNote;
     return s.substring(0, 255);
 }
@@ -447,7 +446,10 @@ static void askForWork() {
     n["type"] = modem.tech;
     n["signal"] = modem.level();
     if (modem.registered && modem.csq != 99) n["dbm"] = modem.rssiDbm();
-    if (WiFi.status() == WL_CONNECTED) n["wifi_dbm"] = WiFi.RSSI();
+    if (WiFi.status() == WL_CONNECTED) {
+        n["wifi_dbm"] = WiFi.RSSI();
+        n["wifi_ip"] = WiFi.localIP().toString();
+    }
     String body;
     serializeJson(d, body);
     HttpResult r = apiPost(cfg.server, "/device/v1/next", body, cfg.token);

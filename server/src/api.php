@@ -358,18 +358,19 @@ function device_next(): void
     }
     $b = json_body();
     // The mobile network, when the app sends it: {"operator": "…", "type": "LTE", "signal": 0–4}, and from the
-    // ESP32 board also "dbm" (mobile RSSI) and "wifi_dbm" (Wi-Fi RSSI), shown as tooltips on the dashboard.
+    // ESP32 board also "dbm" (mobile RSSI), "wifi_dbm" (Wi-Fi RSSI) and "wifi_ip" (its address on that network).
     $net = is_array($b['network'] ?? null) ? $b['network'] : [];
     $signal = isset($net['signal']) && is_numeric($net['signal']) ? max(0, min(4, (int) $net['signal'])) : null;
+    $ip = filter_var((string) ($net['wifi_ip'] ?? ''), FILTER_VALIDATE_IP) ?: '';
     $dbm = fn($k) => isset($net[$k]) && is_numeric($net[$k]) && (int) $net[$k] < 0 ? max(-150, (int) $net[$k]) : null;
     // Asking for messages means the phone is not paused.
     q('UPDATE devices SET last_seen_at = ?, app_version = ?, info = ?, operator = ?, net_type = ?, signal_level = ?, rssi_dbm = ?,
-        wifi_dbm = ?, paused = 0 WHERE id = ?', [time(),
+        wifi_dbm = ?, wifi_ip = ?, paused = 0 WHERE id = ?', [time(),
         mb_substr((string) ($b['app_version'] ?? $d['app_version']), 0, 32),
         mb_substr((string) ($b['info'] ?? ''), 0, 255),
         mb_substr(trim((string) ($net['operator'] ?? '')), 0, 64),
         mb_substr(preg_replace('/[^A-Za-z0-9+ .-]/', '', (string) ($net['type'] ?? '')), 0, 16),
-        $signal, $dbm('dbm'), $dbm('wifi_dbm'), $d['id']]);
+        $signal, $dbm('dbm'), $dbm('wifi_dbm'), $ip, $d['id']]);
     [$message, $retry] = lease_next($d);
     if ($message !== null) {
         // Which client it is for, shown in the app's activity ("admin" = sent from the admin page).

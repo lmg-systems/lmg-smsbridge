@@ -670,13 +670,15 @@ function signal_icon(?int $level, string $title, bool $wifi = false): string
 {
     $lv = max(0, min(4, (int) $level));
     if ($wifi) {
-        $arcs = ['M1 4.2a10.5 10.5 0 0 1 14 0', 'M3.4 6.7a7 7 0 0 1 9.2 0', 'M5.8 9.1a3.4 3.4 0 0 1 4.4 0'];
+        // A filled fan of three wedges (outer to inner), like a phone's Wi-Fi symbol, beside the filled bars.
+        $wedges = ['M0.44 3.54A11.4 11.4 0 0 1 16.56 3.54L14.58 5.52A8.6 8.6 0 0 0 2.42 5.52Z',
+            'M3.27 6.37A7.4 7.4 0 0 1 13.73 6.37L11.75 8.35A4.6 4.6 0 0 0 5.25 8.35Z',
+            'M8.5 11.6L6.1 9.2A3.4 3.4 0 0 1 10.9 9.2Z'];
         $svg = '';
-        foreach ($arcs as $i => $d) {
-            $svg .= '<path d="' . $d . '" class="' . ($lv >= 3 - $i ? 'on' : '') . '"/>';
+        foreach ($wedges as $i => $d) {
+            $svg .= '<path d="' . $d . '" class="' . ($i === 2 || $lv >= 3 - $i ? 'on' : '') . '"/>';
         }
-        $svg .= '<circle cx="8" cy="11.2" r="1.1" class="on dotc"/>';
-        return '<span class="sig wifi" title="' . h($title) . '" role="img" aria-label="' . h($title) . '"><svg viewBox="0 0 16 12" width="16" height="12">'
+        return '<span class="sig wifi" title="' . h($title) . '" role="img" aria-label="' . h($title) . '"><svg viewBox="0 0 17 12" width="17" height="12">'
             . $svg . '</svg></span>';
     }
     $svg = '';
@@ -703,7 +705,8 @@ function network_html(array $d): string
     if (($d['wifi_dbm'] ?? null) !== null) {
         $w = (int) $d['wifi_dbm'];
         $lv = $w >= -55 ? 3 : ($w >= -67 ? 2 : ($w >= -80 ? 1 : 0));
-        $html .= ' · ' . signal_icon($lv, "Wi-Fi signal {$w} dBm", true) . ' Wi-Fi';
+        $html .= ' · ' . signal_icon($lv, "Wi-Fi signal {$w} dBm", true) . ' Wi-Fi'
+            . (($d['wifi_ip'] ?? '') !== '' ? ' ' . h($d['wifi_ip']) : '');
     }
     return trim($html);
 }
@@ -715,13 +718,13 @@ function when_2lines(mixed $t): string
     return h(preg_replace('/^([A-Z][a-z]{2} \d{1,2}), /', "$1\n", $s));
 }
 
-/** The app column: "android 1.1.2", "esp32 0.3.0" (the board sends "esp32-0.3.0"). */
+/** The app column: "android" and "1.1.2", "esp32" and "0.3.0" (the board sends "esp32-0.3.0"), on two lines. */
 function app_label(string $v): string
 {
     if ($v === '') {
         return '—';
     }
-    return preg_match('/^esp32-(.+)$/', $v, $m) ? 'esp32 ' . $m[1] : 'android ' . $v;
+    return preg_match('/^esp32-(.+)$/', $v, $m) ? "esp32\n" . $m[1] : "android\n" . $v;
 }
 
 /** A red status chip on its own line under a name (e.g. "suspended"), like the "failed" status. */
@@ -992,7 +995,7 @@ function live_parts(string $self): array
             . ($d['active'] && (int) $d['paused'] ? chip('paused', 'Paused on the phone or board: it takes no messages until resumed there', 'paused') : '')
             . '</td><td class="seen"><span class="dot ' . ($online ? 'on' : 'off') . '"></span>' . nl2br(when_2lines($seen), false)
             . '</td><td class="opt">' . h($d['info']) . (network_html($d) !== '' ? '<small class="sub net">' . network_html($d) . '</small>' : '')
-            . '</td><td class="opt">' . h(app_label((string) $d['app_version'])) . '</td><td class="lim">'
+            . '</td><td class="opt">' . nl2br(h(app_label((string) $d['app_version'])), false) . '</td><td class="lim">'
             . limits_summary($d, false, '<br>') . '</td><td class="opt lim">'
             . ($d['clients_restricted'] ? count(linked_ids('device_id', (int) $d['id'])) . ' clients only' : 'all clients')
             . ((int) $d['priority'] === 2 ? ' · backup after ' . duration((int) $d['backup_delay']) : '')
@@ -1495,7 +1498,7 @@ function page(string $title, string $body): void
         . '@media(max-width:700px){section p.oneline{white-space:normal}}'
         . '.stats{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin-top:16px}.stats.five{grid-template-columns:repeat(5,1fr)}.stats>*{display:block;background:#fff;border:1px solid var(--bd);border-radius:10px;padding:10px;text-align:center;color:var(--fg)}.stats a:hover{border-color:var(--ln)}'
         . '.stats b{display:block;font-size:22px}.stats span{color:var(--mut);font-size:13px}'
-        . '.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}.sig{display:inline-block;vertical-align:-1px;cursor:help;line-height:0}.sig rect,.sig circle{fill:currentColor;opacity:.25}.sig path{fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;opacity:.25}.sig .on{opacity:1}td.seen{white-space:nowrap}.dot.on{background:var(--ok)}.dot.off{background:#c4c9d2}'
+        . '.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}.sig{display:inline-block;vertical-align:-1px;cursor:help;line-height:0}.sig rect,.sig path{fill:currentColor;opacity:.25}.sig .on{opacity:1}td.seen{white-space:nowrap}.dot.on{background:var(--ok)}.dot.off{background:#c4c9d2}'
         . '.st{padding:2px 8px;border-radius:10px;font-size:12px;background:#eef0f3;white-space:nowrap}.st.delivered,.st.sent{background:#e7f6ec;color:var(--ok)}'
         . '.st.paused{background:#fff1dc;color:#8a4b00}.st.failed,.st.expired,.st.undelivered{background:#fdecea;color:var(--err)}.st.leased{background:#e8eefc;color:var(--ac)}.st.uncertain{background:#fff1dc;color:#8a4b00}.alerts{border-left:4px solid var(--err)}.alerts h2{color:var(--err)}'
         . '.head{display:flex;justify-content:space-between;align-items:baseline}.head h2{margin-bottom:12px}'

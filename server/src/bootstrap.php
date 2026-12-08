@@ -197,6 +197,10 @@ function migrations(): array
     ];
     $auto = driver() === 'sqlite' ? 'INTEGER PRIMARY KEY AUTOINCREMENT' : 'INT AUTO_INCREMENT PRIMARY KEY';
     return [
+        14 => [
+            // The ESP32 board's address on its Wi-Fi network, shown beside its Wi-Fi signal.
+            "ALTER TABLE devices ADD COLUMN wifi_ip VARCHAR(45) NOT NULL DEFAULT ''",
+        ],
         13 => [
             // Signal values in dBm, when the device sends them (the ESP32 board): mobile RSSI and Wi-Fi RSSI.
             'ALTER TABLE devices ADD COLUMN rssi_dbm INT NULL',
