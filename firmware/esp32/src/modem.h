@@ -8,6 +8,10 @@ public:
     enum Send { SENT, REFUSED, TIMEOUT };
 
     void begin();
+    // Mobile data: the UART goes to the PPP/CMUX driver and the AT commands use its AT channel.
+    void releaseUart();
+    void useStream(Stream* s);
+    void useUart();                     // back to the UART (when starting mobile data failed)
     bool powerOn();                     // power sequence + wait for *ATREADY and AT → OK
     bool setup(const String& simPin);   // §8.1; false if the SIM is not ready
     bool at(const String& cmd, String* resp = nullptr, uint32_t ms = 5000);

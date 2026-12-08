@@ -31,6 +31,10 @@ void Config::load() {
     alias = prefs.getString("alias", "");
     smsRef = prefs.getInt("sms_ref", 0);
     paused = prefs.getBool("paused", false);
+    dataOn = prefs.getBool("data_on", false);
+    dataFirst = prefs.getBool("data_first", false);
+    apn = prefs.getString("apn", "");
+    dataPoll = constrain((int)prefs.getUShort("data_poll", 30), 10, 600);
     prefs.end();
 }
 
@@ -58,6 +62,10 @@ void Config::save() {
     prefs.putString("alias", alias);
     prefs.putInt("sms_ref", smsRef);
     prefs.putBool("paused", paused);
+    prefs.putBool("data_on", dataOn);
+    prefs.putBool("data_first", dataFirst);
+    prefs.putString("apn", apn);
+    prefs.putUShort("data_poll", (uint16_t)dataPoll);
     prefs.end();
 }
 

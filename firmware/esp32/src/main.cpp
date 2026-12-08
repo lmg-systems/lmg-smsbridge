@@ -2,6 +2,8 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <ESPmDNS.h>
+#include <Network.h>
+#include <PPP.h>
 #include <WiFi.h>
 #include <esp_task_wdt.h>
 #include <time.h>
@@ -10,6 +12,7 @@
 #include "board.h"
 #include "config.h"
 #include "inbound.h"
+#include "mobiledata.h"
 #include "reports.h"
 #include "smslog.h"
 #include "sms_pdu.h"
@@ -26,6 +29,13 @@ static int powerCycles = 0;
 static int wifiTry = -1;  // index of the network being tried (-1 = none)
 static uint32_t wifiTryAt = 0;
 static String resetNote;
+static uint32_t dataTryAt = 0;  // last attempt to start mobile data
+
+// The connection in use for the server (§6.1). DNS servers are global in lwIP: each network's are kept
+// when it gets an address and put back when it becomes the one in use.
+enum class Net { NONE, WIFI, DATA };
+static Net net = Net::NONE;
+static IPAddress wifiDns[2], dataDns[2];
 
 static String appVersion() { return String("esp32-") + FW_VERSION; }
 
@@ -82,18 +92,97 @@ void wifiChanged() {
     }
 }
 
+static void captureDns(arduino_event_id_t e) {
+    if (e == ARDUINO_EVENT_WIFI_STA_GOT_IP) { wifiDns[0] = WiFi.STA.dnsIP(0); wifiDns[1] = WiFi.STA.dnsIP(1); }
+    if (e == ARDUINO_EVENT_PPP_GOT_IP) {
+        dataDns[0] = PPP.dnsIP(0);
+        dataDns[1] = PPP.dnsIP(1);
+        Serial.printf("[data] online: %s, DNS %s\n", PPP.localIP().toString().c_str(), dataDns[0].toString().c_str());
+    }
+    if (e == ARDUINO_EVENT_PPP_LOST_IP) Serial.println("[data] lost the IP address");
+}
+
+static Net chooseNet() {
+    bool w = WiFi.status() == WL_CONNECTED;
+    bool d = cfg.dataOn && mobiledata::up();
+    if (cfg.dataFirst) return d ? Net::DATA : w ? Net::WIFI : Net::NONE;
+    return w ? Net::WIFI : d ? Net::DATA : Net::NONE;
+}
+
+// Makes the chosen network the default route, with its DNS servers.
+static void applyNet() {
+    Net n = chooseNet();
+    if (n != net) {
+        Serial.printf("[net] now on %s\n", n == Net::WIFI ? "Wi-Fi" : n == Net::DATA ? "mobile data" : "no connection");
+        net = n;
+        app.net = n == Net::WIFI ? "Wi-Fi" : n == Net::DATA ? "mobile data" : "";
+        apiReset();  // a kept connection belongs to the other network
+    }
+    if (n == Net::NONE) return;
+    NetworkInterface& ifc = n == Net::WIFI ? (NetworkInterface&)WiFi.STA : (NetworkInterface&)PPP;
+    IPAddress* dns = n == Net::WIFI ? wifiDns : dataDns;
+    if (Network.getDefaultInterface() != &ifc) ifc.setDefault();
+    if (dns[0] == IPAddress() && n == Net::DATA) { dns[0] = IPAddress(1, 1, 1, 1); dns[1] = IPAddress(8, 8, 8, 8); }
+    if (dns[0] != IPAddress() && ifc.dnsIP(0) != dns[0]) {
+        ifc.dnsIP(0, dns[0]);
+        if (dns[1] != IPAddress()) ifc.dnsIP(1, dns[1]);
+    }
+}
+
+bool online() { return net != Net::NONE; }
+
+// Starts mobile data when it is on and the modem is registered; restarts the board when it stays
+// without an address (the link cannot be dialled again without leaving CMUX).
+static void dataTick() {
+    if (!cfg.dataOn) return;
+    if (!mobiledata::started()) {
+        if (!modem.registered || (dataTryAt && millis() - dataTryAt < 120000)) return;
+        dataTryAt = millis();
+        String err;
+        if (mobiledata::start(modem, cfg.apn, err)) app.dataError = "";
+        else {
+            app.dataError = err;
+            modem.setup(cfg.simPin);
+        }
+        return;
+    }
+    bool needed = cfg.dataFirst || WiFi.status() != WL_CONNECTED;
+    if (mobiledata::downFor() > (needed ? 5UL : 30UL) * 60 * 1000) {
+        Serial.println("[data] no address from the mobile network for too long: restarting the board");
+        ESP.restart();
+    }
+}
+
+// Commands on the USB serial console (physical access only): "portal" opens the set-up page, as
+// holding BOOT for 5 s does.
+static void checkConsole() {
+    static String line;
+    while (Serial.available()) {
+        char c = (char)Serial.read();
+        if (c != '\n' && c != '\r') { if (line.length() < 32) line += c; continue; }
+        line.trim();
+        if (line == "portal") portalOpen("console");
+        else if (!line.isEmpty()) Serial.println("[console] commands: portal");
+        line = "";
+    }
+}
+
 void service() {
     esp_task_wdt_reset();
+    checkConsole();
     modem.poll();
     portalLoop();
     checkButton();
     wifiTick();
-    if (!cfg.nets.empty()) {
-        if (WiFi.status() == WL_CONNECTED) {
+    applyNet();
+    if (!cfg.nets.empty() || cfg.dataOn) {
+        if (online()) {
             wifiDownSince = 0;
         } else {
             if (!wifiDownSince) wifiDownSince = millis();
-            if (millis() - wifiDownSince > 10UL * 60 * 1000 && !portalIsOpen()) portalOpen("no Wi-Fi for 10 minutes");
+            if (millis() - wifiDownSince > 10UL * 60 * 1000 && !portalIsOpen()) {
+                portalOpen(cfg.dataOn ? "no connection for 10 minutes" : "no Wi-Fi for 10 minutes");
+            }
         }
     }
 }
@@ -140,6 +229,7 @@ String infoLine() {
     s += ", up ";
     if (up >= 86400) s += String(up / 86400) + " d ";
     s += String(up / 3600 % 24) + " h";
+    if (net == Net::DATA) s += ", on mobile data";
     if (!resetNote.isEmpty()) s += ", " + resetNote;
     return s.substring(0, 255);
 }
@@ -216,8 +306,17 @@ String pairNow(const String& code, bool& ok) {
     ok = false;
     String bad = checkServerAddress(cfg.server);
     if (!bad.isEmpty()) return "Server address: " + bad;
-    if (cfg.nets.empty()) return "Add a Wi-Fi network first (Wi-Fi tab)";
-    if (!connectWifi(20000)) return "Cannot join a saved Wi-Fi network: check the names and passwords";
+    if (!online()) {
+        if (cfg.nets.empty() && !cfg.dataOn) return "Add a Wi-Fi network first (Wi-Fi tab), or turn mobile data on (Phone tab)";
+        if (!connectWifi(20000)) {
+            applyNet();
+            if (!online()) {
+                return cfg.nets.empty() ? "No mobile data connection yet: check the Phone tab"
+                                        : "Cannot join a saved Wi-Fi network: check the names and passwords";
+            }
+        }
+        applyNet();
+    }
     if (cfg.server.startsWith("https://")) {
         for (int i = 0; i < 100 && !clockSet(); i++) { esp_task_wdt_reset(); delay(100); }
         if (!clockSet()) return "The clock is not set yet (no answer from the time servers); try again in a minute";
@@ -423,6 +522,11 @@ static bool modemReady() {
         // A power cycle cannot help without a SIM or with a PIN still to be given.
         bool lost = unregisteredSince && millis() - unregisteredSince > 10UL * 60 * 1000 && !modem.pinRejected
                     && modem.simState != "no SIM" && modem.simState != "PIN required";
+        if ((hung || lost) && mobiledata::started()) {
+            // The modem is in CMUX: a power cycle would lose the link; the board starts it all again.
+            Serial.println("[modem] not answering or no network, with mobile data on: restarting the board");
+            ESP.restart();
+        }
         if (hung || lost) {
             if (++powerCycles > 3) {
                 Serial.println("[modem] three power cycles did not help: restarting the board");
@@ -433,9 +537,14 @@ static bool modemReady() {
             unregisteredSince = millis();
             modem.setup(cfg.simPin);
         }
+        dataTick();
     }
     return modem.registered;
 }
+
+// While idle (paused, no mobile network): how often to wait and to say hello.
+static uint32_t idleMs() { return net == Net::DATA ? (uint32_t)cfg.dataPoll * 1000 : 5000; }
+static uint32_t helloEveryMs() { return net == Net::DATA ? max(60000UL, (uint32_t)cfg.dataPoll * 1000UL) : 60000UL; }
 
 static void askForWork() {
     JsonDocument d;
@@ -446,7 +555,7 @@ static void askForWork() {
     n["type"] = modem.tech;
     n["signal"] = modem.level();
     if (modem.registered && modem.csq != 99) n["dbm"] = modem.rssiDbm();
-    if (WiFi.status() == WL_CONNECTED) {
+    if (net == Net::WIFI) {  // on mobile data the server shows the device without Wi-Fi
         n["wifi_dbm"] = WiFi.RSSI();
         n["wifi_ip"] = WiFi.localIP().toString();
     }
@@ -465,7 +574,8 @@ static void askForWork() {
     JsonObject m = a["message"];
     if (m.isNull()) {
         int wait = a["retry_after"] | 5;
-        backoffMs = (uint32_t)constrain(wait, 1, 300) * 1000;
+        if (net == Net::DATA) wait = max(wait, cfg.dataPoll);  // fewer requests on mobile data
+        backoffMs = (uint32_t)constrain(wait, 1, 600) * 1000;
         return;
     }
     sendMessage(m["id"].as<String>(), m["to"].as<String>(), m["text"].as<String>());
@@ -527,7 +637,8 @@ void setup() {
     WiFi.setAutoReconnect(true);
     wifiTick();
     configTzTime("UTC0", "pool.ntp.org", "time.google.com");
-    if (cfg.nets.empty() || cfg.token.isEmpty()) portalOpen("not set up");
+    if ((cfg.nets.empty() && !cfg.dataOn) || cfg.token.isEmpty()) portalOpen("not set up");
+    Network.onEvent(captureDns);
 
     modem.feed = [] { esp_task_wdt_reset(); };
     modem.onReport = onDeliveryReport;
@@ -537,6 +648,7 @@ void setup() {
         modem.setup(cfg.simPin);
         Serial.printf("[modem] %s %s, SIM %s, %s %s, CSQ %d\n", modem.model.c_str(), modem.revision.c_str(),
                       modem.simState.c_str(), modem.tech.c_str(), modem.op.c_str(), modem.csq);
+        dataTick();
     }
     lastRefresh = millis();
 }
@@ -546,7 +658,7 @@ void loop() {
     reportArrived = false;
     // Not able to work yet: keep the modem state fresh (status page, SIM PIN) and wait.
     if (cfg.token.isEmpty() || app.stopped || cfg.server.isEmpty()) { modemReady(); waitMs(500); return; }
-    if (WiFi.status() != WL_CONNECTED) { app.serverState = "no Wi-Fi"; modemReady(); waitMs(1000); return; }
+    if (!online()) { app.serverState = cfg.dataOn ? "no connection" : "no Wi-Fi"; modemReady(); waitMs(1000); return; }
     if (cfg.server.startsWith("https://") && !clockSet()) { modemReady(); waitMs(500); return; }
 
     if (backoffMs) {
@@ -563,15 +675,15 @@ void loop() {
         // (with "paused": true) keeps the server in touch, as the Android app does.
         app.serverState = "paused";
         modemReady();
-        if (millis() - lastHello > 60000) hello();
-        backoffMs = 5000;
+        if (millis() - lastHello > helloEveryMs()) hello();
+        backoffMs = idleMs();
         return;
     }
     if (!modemReady()) {
         // Not taking work: keep in touch with hello every minute, so the server sees the device.
         app.serverState = "no mobile network";
-        if (millis() - lastHello > 60000) hello();
-        backoffMs = 5000;
+        if (millis() - lastHello > helloEveryMs()) hello();
+        backoffMs = idleMs();
         return;
     }
     askForWork();

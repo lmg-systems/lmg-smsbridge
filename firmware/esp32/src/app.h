@@ -12,6 +12,8 @@ struct AppState {
     bool inbound = true;       // the server forwards received SMS for this device
     uint32_t sentToday = 0;
     String resetReason;        // why the board last restarted, if not a normal power-on
+    String net;                // the connection in use: "Wi-Fi", "mobile data" or "" (none)
+    String dataError;          // why mobile data could not start
 };
 
 extern AppState app;
@@ -23,6 +25,7 @@ bool connectWifi(uint32_t timeoutMs);  // joins one of the saved networks (used 
 void wifiChanged();
 void factoryReset();                   // erases every setting and restarts                    // the list of networks changed: start again from the first
 bool clockSet();
+bool online();                         // a network to reach the server (Wi-Fi or mobile data)
 String pairNow(const String& code, bool& ok);
 String infoLine();
 

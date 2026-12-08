@@ -2,7 +2,8 @@
 #include "board.h"
 #include "sms_pdu.h"
 
-static HardwareSerial Port(1);
+static HardwareSerial Uart(1);
+static Stream* io = &Uart;  // the UART, or the AT channel of the CMUX link while mobile data is on
 
 void Modem::begin() {
     pinMode(MODEM_DTR, OUTPUT);
@@ -10,8 +11,25 @@ void Modem::begin() {
     pinMode(MODEM_RESET, OUTPUT);
     pinMode(MODEM_PWRKEY, OUTPUT);
     digitalWrite(MODEM_PWRKEY, LOW);
-    Port.setRxBufferSize(2048);
-    Port.begin(MODEM_BAUD, SERIAL_8N1, MODEM_RX, MODEM_TX);
+    Uart.setRxBufferSize(2048);
+    Uart.begin(MODEM_BAUD, SERIAL_8N1, MODEM_RX, MODEM_TX);
+}
+
+void Modem::releaseUart() {
+    Uart.end();
+    line_ = "";
+}
+
+void Modem::useStream(Stream* s) {
+    io = s;
+    line_ = "";
+    cdsPending_ = false;
+}
+
+void Modem::useUart() {
+    begin();
+    io = &Uart;
+    line_ = "";
 }
 
 int Modem::level() const {
@@ -26,8 +44,8 @@ int Modem::level() const {
 // Reads one line (without CR/LF) until the deadline; feeds unsolicited lines to handleUrc.
 bool Modem::readLine(String& out, uint32_t until) {
     while ((int32_t)(millis() - until) < 0) {
-        while (Port.available()) {
-            char c = (char)Port.read();
+        while (io->available()) {
+            char c = (char)io->read();
             if (c == '\n') {
                 String l = line_;
                 line_ = "";
@@ -64,7 +82,7 @@ bool Modem::handleUrc(const String& l) {
 }
 
 void Modem::poll() {
-    while (Port.available()) {
+    while (io->available()) {
         String l;
         if (!readLine(l, millis() + 20)) break;
         // A line that is not a known unsolicited one, outside a command: ignore.
@@ -73,8 +91,8 @@ void Modem::poll() {
 
 bool Modem::at(const String& cmd, String* resp, uint32_t ms) {
     poll();
-    Port.print(cmd);
-    Port.print("\r");
+    io->print(cmd);
+    io->print("\r");
     uint32_t until = millis() + ms;
     String l, all;
     while (readLine(l, until)) {
@@ -109,7 +127,7 @@ bool Modem::powerOn() {
     uint32_t t = millis();
     String boot;
     while (millis() - t < 30000 && boot.indexOf("*ATREADY") < 0) {
-        while (Port.available()) boot += (char)Port.read();
+        while (io->available()) boot += (char)io->read();
         if (boot.length() > 512) boot = boot.substring(256);
         if (feed) feed();
         delay(5);
@@ -249,12 +267,12 @@ void Modem::readCpsi() {
 
 Modem::Send Modem::sendPdu(const String& hex, int tpduLen, int& mr, String& error) {
     poll();
-    Port.printf("AT+CMGS=%d\r", tpduLen);
+    io->printf("AT+CMGS=%d\r", tpduLen);
     uint32_t until = millis() + 5000;
     bool prompt = false;
     while (!prompt && (int32_t)(millis() - until) < 0) {
-        while (Port.available()) {
-            char c = (char)Port.read();
+        while (io->available()) {
+            char c = (char)io->read();
             if (c == '>') { prompt = true; break; }
             if (c == '\n') {
                 String l = line_;
@@ -268,14 +286,14 @@ Modem::Send Modem::sendPdu(const String& hex, int tpduLen, int& mr, String& erro
         delay(2);
     }
     if (!prompt) {
-        Port.write(0x1B);  // leave the prompt if it came late
+        io->write(0x1B);  // leave the prompt if it came late
         error = "modem timeout";
         timeoutsInRow++;
         return TIMEOUT;
     }
     line_ = "";
-    Port.print(hex);
-    Port.write(0x1A);
+    io->print(hex);
+    io->write(0x1A);
     until = millis() + 60000;
     String l;
     mr = -1;

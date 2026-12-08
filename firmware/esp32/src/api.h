@@ -9,4 +9,6 @@ struct HttpResult {
 };
 
 HttpResult apiPost(const String& base, const String& path, const String& json, const String& token);
+extern uint32_t apiRequests, apiConnections;  // since start: a new connection costs a TLS handshake
+void apiReset();  // closes the kept connection (network changed, settings changed)
 String apiErrorText(const HttpResult& r);  // the server's {"error": …} or a short description

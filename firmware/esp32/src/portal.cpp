@@ -8,7 +8,9 @@
 #include <algorithm>
 #include "app.h"
 #include "board.h"
+#include "api.h"
 #include "config.h"
+#include "mobiledata.h"
 #include "portal_page.h"
 #include "reports.h"
 #include "smslog.h"
@@ -65,7 +67,7 @@ static bool allowed() {
 // While the device works (paired, on Wi-Fi, not stopped), the portal closes after 15 minutes without use;
 // while it still needs settings it stays open.
 static bool idleCloses() {
-    return !cfg.token.isEmpty() && !app.stopped && WiFi.status() == WL_CONNECTED && why_ != "not set up";
+    return !cfg.token.isEmpty() && !app.stopped && online() && why_ != "not set up";
 }
 
 // Every route goes through here: the password check, and what counts as use. The page's own refresh
@@ -124,6 +126,16 @@ static void onState() {
         l["tac"] = modem.lte.tac;
     }
 
+    JsonObject md = ph["data"].to<JsonObject>();
+    md["on"] = cfg.dataOn;
+    md["first"] = cfg.dataFirst;
+    md["apn"] = cfg.apn;
+    md["poll"] = cfg.dataPoll;
+    md["started"] = mobiledata::started();
+    md["up"] = mobiledata::up();
+    md["ip"] = mobiledata::ip();
+    md["error"] = app.dataError;
+
     JsonObject w = d["wifi"].to<JsonObject>();
     bool up = WiFi.status() == WL_CONNECTED;
     w["connected"] = up;
@@ -151,6 +163,9 @@ static void onState() {
     s["error"] = app.lastError;
     s["stopped"] = app.stopped;
     s["paused"] = cfg.paused;
+    s["net"] = app.net;
+    s["requests"] = apiRequests;
+    s["connections"] = apiConnections;
     sendJson(d);
 }
 
@@ -305,6 +320,36 @@ static void onPause() {
                    : "Resumed: the device takes messages again.");
 }
 
+// Mobile data settings. Turning it on or off, or a new APN while it is on, needs a restart (the modem
+// is reset at start and set up again for plain AT or for CMUX).
+static bool restartSoon = false;
+static uint32_t restartAt = 0;
+
+static void onData() {
+    bool on = arg("on") == "1", first = arg("first") == "1";
+    String apn = arg("apn");
+    int poll = arg("poll").toInt();
+    if (apn.length() > 63) return reply(false, "An APN has up to 63 characters.");
+    for (char c : apn) {
+        if (!isAlphaNumeric(c) && c != '.' && c != '-' && c != '_') return reply(false, "An APN has letters, digits, dots and hyphens only.");
+    }
+    if (poll < 10 || poll > 600) return reply(false, "Ask the server every 10 to 600 seconds.");
+    bool restart = on != cfg.dataOn || (on && apn != cfg.apn);
+    cfg.dataOn = on;
+    cfg.dataFirst = first;
+    cfg.apn = apn;
+    cfg.dataPoll = poll;
+    cfg.save();
+    apiReset();
+    if (restart) {
+        restartSoon = true;
+        restartAt = millis() + 1500;
+        return reply(true, on ? "Saved. The device restarts to turn mobile data on (about a minute)."
+                              : "Saved. The device restarts to turn mobile data off.");
+    }
+    reply(true, "Saved.");
+}
+
 static void onUnpair() {
     cfg.token = "";
     cfg.alias = "";
@@ -336,6 +381,7 @@ static void routes() {
     on("/api/pair", HTTP_POST, onPair);
     on("/api/unpair", HTTP_POST, onUnpair);
     on("/api/pause", HTTP_POST, onPause);
+    on("/api/data", HTTP_POST, onData);
     on("/api/close", HTTP_POST, [] {
         reply(true, "The set-up Wi-Fi closes now. Hold the BOOT button 5 s to open it again.");
         closeAt = millis() + 2000;
@@ -391,10 +437,14 @@ void portalLoop() {
     dns.processNextRequest();
     web.handleClient();
     if (closeAt && (int32_t)(millis() - closeAt) >= 0) portalClose();
+    if (restartSoon && (int32_t)(millis() - restartAt) >= 0) {
+        Serial.println("[portal] mobile data settings changed: restarting");
+        ESP.restart();
+    }
     if (open_ && idleCloses() && millis() - lastUse > IDLE_CLOSE_MS) {
         Serial.println("[portal] 15 minutes without use");
         portalClose();
     }
     // Opened because Wi-Fi was down: close once it is back and the device is paired.
-    if (why_ == "no Wi-Fi for 10 minutes" && WiFi.status() == WL_CONNECTED && !cfg.token.isEmpty()) portalClose();
+    if ((why_ == "no Wi-Fi for 10 minutes" || why_ == "no connection for 10 minutes") && online() && !cfg.token.isEmpty()) portalClose();
 }

@@ -16,6 +16,11 @@ struct Config {
     String alias;      // given by the server
     int smsRef = 0;    // concatenation reference, one per multipart message
     bool paused = false;  // sending paused by the user: no messages are asked for (§6)
+    // Mobile data (§6.1): off by default. When on, the modem runs PPP over CMUX next to the SMS commands.
+    bool dataOn = false;
+    bool dataFirst = false;    // false: Wi-Fi first, mobile data only without Wi-Fi; true: the other way round
+    String apn;                // empty: the network's default
+    int dataPoll = 30;         // seconds between requests for work while on mobile data (10–600)
 
     void load();
     void save();

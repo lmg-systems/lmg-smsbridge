@@ -1,6 +1,6 @@
 # ESP32 firmware — specification
 
-Status: **built** (`firmware/esp32/`) · version `esp32-0.3.2`
+Status: **built** (`firmware/esp32/`) · version `esp32-0.4.0`
 
 An ESP32 board with a 4G (LTE Cat-1) modem can replace the Android phone as an
 LG-smsBridge sending device. To the server it is just another phone: it speaks the
@@ -8,6 +8,7 @@ same device protocol ([protocol.md §3](protocol.md)), so the server needs no ch
 
 ```
 server ◀── HTTPS over Wi-Fi ── ESP32 ── UART / AT commands ── A7670E modem ── SMS ──▶ recipient
+       ◀── or over mobile data (PPP through the same modem, §6.1; off by default)
 ```
 
 ## 1. Goals and non-goals
@@ -143,6 +144,7 @@ Settings live in **NVS** (namespace `smsbridge`):
 | `portal_pass` | password of the configuration page (generated on first start, see §5) |
 | `sim_pin` | optional SIM PIN, if the card keeps one |
 | `paused` | sending paused from the portal (§5) |
+| `data_on`, `data_first`, `apn`, `data_poll` | mobile data (§6.1): on (default off), used before Wi-Fi (default no), APN (empty: the network's default), seconds between requests for work on mobile data (default 30, 10–600) |
 | `factory`/`portal_pass` | the factory portal password, in its own namespace: kept by a factory reset (§5) |
 | `reports` | pending status reports (see §7) |
 
@@ -156,11 +158,12 @@ NVS encryption is enabled when the board's flash encryption is on (optional, §1
 
 **When it opens**
 
-- On first start (no Wi-Fi or no token stored).
+- On first start (no Wi-Fi network and mobile data off, or no token stored).
+- When `portal` is typed on the USB serial console (115200 baud), for development.
 - When the **BOOT button is held for 5 seconds** while running (it closes again after 15
   minutes without use, or with "Close the set-up Wi-Fi").
-- When Wi-Fi cannot connect for 10 minutes in a row (it keeps retrying the saved networks
-  in the background, and the portal closes once Wi-Fi is back).
+- When there is no connection for 10 minutes in a row: no Wi-Fi, and no mobile data when it is
+  on (it keeps retrying in the background, and the portal closes once a connection is back).
 
 The board tries the saved networks in turn, 15 s each, starting with the one that worked
 last; that order also covers hidden networks.
@@ -191,9 +194,9 @@ it is drawn inside a phone frame; on a phone it fills the screen. It refreshes e
 | Tab | Shows | Changes |
 |---|---|---|
 | **Device** | name, device key, firmware, board, time running, free memory, last restart reason, set-up Wi-Fi name and when it closes | name (sends `hello` at once), set-up Wi-Fi password, close the set-up Wi-Fi, restart, factory reset |
-| **Phone** | operator, registered, technology, signal (dBm, 0–4); on LTE: MCC-MNC, band, EARFCN, RSRP, RSRQ, SINR, cell (`AT+CPSI?`); SIM state, ICCID, SMS centre, PIN saved / refused; modem model, revision, IMEI | SIM PIN (tried within 15 s; a refused PIN is never tried again) |
+| **Phone** | operator, registered, technology, signal (dBm, 0–4); on LTE: MCC-MNC, band, EARFCN, RSRP, RSRQ, SINR, cell (`AT+CPSI?`); SIM state, ICCID, SMS centre, PIN saved / refused; modem model, revision, IMEI; mobile data state and address | SIM PIN (tried within 15 s; a refused PIN is never tried again); mobile data on/off, which network first, APN, request interval on mobile data, with an estimate of the monthly use (§6.1) |
 | **Wi-Fi** | the network in use, signal, IP, host name, MAC; saved networks (up to 5) | add a network (from the list found nearby or typed, for hidden ones), change its password, forget, move up |
-| **Server** (LG-smsBridge; the tab's icon is the brand mark) | server address, state, paired (name, alias), last contact, reports waiting, received-SMS forwarding, SMS sent since start, last problem | **pause / resume sending** (below); server address and pairing code (`XXXX-XXXX`, server dashboard → Pair a phone): pairs at once and shows the result or the server's error; unpair |
+| **Server** (LG-smsBridge; the tab's icon is the brand mark) | server address, connection in use (Wi-Fi / mobile data), state, paired (name, alias), last contact, reports waiting, received-SMS forwarding, SMS sent since start, last problem | **pause / resume sending** (below); server address and pairing code (`XXXX-XXXX`, server dashboard → Pair a phone): pairs at once and shows the result or the server's error; unpair |
 | **SMS** | the last 30 SMS sent and received since the device started (number, text, time, status: sent / delivered / undelivered / failed, received / forwarded / dropped) | — |
 
 **Access and closing.** While the portal is open the page answers on the set-up Wi-Fi
@@ -270,7 +273,43 @@ loop:
 | network error, 5xx, timeout | back off 5, 10, 20, 40, 60 s (cap 60 s), then continue |
 
 Time-outs: connect 15 s, whole request 20 s. One HTTPS connection is reused between
-requests when the server allows keep-alive.
+requests when the server allows keep-alive (closed after an error and when the board changes
+network).
+
+### 6.1 Mobile data (0.4.0)
+
+Off by default. When it is on (Phone tab), the board can reach the server through the
+modem's own LTE data connection instead of, or as well as, Wi-Fi.
+
+- **How.** Once the modem is set up (§8.1) and registered, the firmware hands the UART to
+  `esp_modem` (Arduino `PPP`), which switches the A7670E to **CMUX** (3GPP TS 27.010) and dials
+  PPP on one virtual channel. The other channel carries the AT commands: the `Modem` class keeps
+  working unchanged on it, unsolicited lines included (`+CMTI`, `+CDS`), so sending, delivery
+  reports and received SMS behave as on the UART. Nothing else sends commands through
+  `esp_modem` after the switch.
+- **Which network.** By default Wi-Fi first: mobile data is used only while there is no Wi-Fi.
+  "Mobile data first" does the opposite. The chosen one becomes lwIP's default route, with its
+  own DNS servers (each network's are kept when it gets an address; on mobile data without any,
+  1.1.1.1 and 8.8.8.8). Changing network closes the kept HTTPS connection.
+- **APN.** Empty uses the network's default bearer; some operators need theirs. No user name or
+  password (none of the usual consumer SIMs needs them).
+- **Data use.** While on mobile data the board asks for work every `data_poll` seconds (default
+  30) instead of the server's `retry_after`, and says `hello` no more often than that. While
+  the server keeps the HTTPS connection open between requests (nginx does for 75 s by default)
+  a request costs about 1.5 KB; a new TLS connection about 6 KB more (measured: 9 requests, 2
+  connections in 4 minutes). At 30 s that is roughly 130 MB a month, or up to about 500 MB on
+  a server that closes every connection; 60 s halves it. The page shows the range for the
+  chosen interval and counts requests and new connections (Server tab). Messages still go at
+  once.
+- **Dashboard.** On mobile data `next` carries no `wifi_dbm` / `wifi_ip` and `info` ends with
+  `on mobile data`, so the dashboard shows the device without the Wi-Fi fan.
+- **Turning it on or off, or a new APN while on**, restarts the board: the modem is reset at
+  start and set up for plain AT or for CMUX. Leaving CMUX without a reset is not attempted.
+- **Recovery.** If starting fails, the modem is reset and set up again on the UART, and the
+  board tries again two minutes later. If PPP has no address for 5 minutes while it is needed
+  (mobile data first, or no Wi-Fi), or for 30 minutes while it is only standing by, the board
+  restarts. A hung modem or a lost registration (§9) restarts the board instead of
+  power-cycling the modem.
 
 ## 7. Status reports
 
@@ -381,7 +420,8 @@ Replies and other SMS sent to the board's SIM go to the server as the Android ap
   failed power-cycles, reboot the board.
 - **Brown-out and reset reason** are logged and sent in the next `info` once
   (e.g. `last reset: brownout`).
-- **Wi-Fi**: auto-reconnect; the main loop does not call the server without Wi-Fi.
+- **Wi-Fi**: auto-reconnect; the main loop does not call the server without a connection
+  (Wi-Fi, or mobile data when it is on, §6.1).
 - **Clock**: SNTP for TLS certificate validity; until the clock is set, HTTPS waits.
 - **Memory**: no unbounded buffers; the largest message (1000 characters → at most
   15 parts) fits in a fixed buffer.
@@ -423,8 +463,6 @@ parsing.
 - **Firmware updates over the air**: the board checks an update manifest (HTTPS) once a
   day or on demand from the portal; signed images; rollback if the new image does not
   reach the server within 5 minutes.
-- **Cellular data fallback**: use the modem's own LTE data connection when Wi-Fi is down
-  (costs mobile data; off by default).
 
 ## 13. Open points
 
