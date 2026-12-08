@@ -63,11 +63,13 @@ function conversation_url(string $self, string $number, ?string $username = null
 function inbound_table(string $self, array $rows, string $mode): string
 {
     $admin = $mode === 'admin';
+    // The text goes on a line under the row, across all columns ("Text: …").
+    $cols = 2 + ($admin ? 3 : 0) + ($mode !== 'sim' ? 2 : 0);
     $html = '<div class="tw"><table><tr><th>Received</th><th>From</th>'
         . ($admin ? '<th>Client</th><th class="opt">Phone</th>' : '')
-        . ($mode !== 'sim' ? '<th>Kind</th><th>Delivery</th>' : '') . '<th>Text</th>' . ($admin ? '<th></th>' : '') . '</tr>';
+        . ($mode !== 'sim' ? '<th>Kind</th><th>Delivery</th>' : '') . ($admin ? '<th></th>' : '') . '</tr>';
     if (!$rows) {
-        $html .= '<tr><td colspan="8" class="empty">No messages.</td></tr>';
+        $html .= '<tr><td colspan="' . $cols . '" class="empty">No messages.</td></tr>';
     }
     $clients = $admin ? array_column(q('SELECT id, name FROM clients ORDER BY LOWER(name), id')->fetchAll(), 'name', 'id') : [];
     foreach ($rows as $m) {
@@ -75,8 +77,8 @@ function inbound_table(string $self, array $rows, string $mode): string
         if ($mode !== 'sim' && ($m['client_id'] !== null || ($admin && admin_reply($m))) && str_starts_with($m['sender'], '+')) {
             $from = '<a href="' . h(conversation_url($self, $m['sender'], $admin ? ($m['username'] ?? null) : null)) . '">' . $from . '</a>';
         }
-        $html .= '<tr><td class="nowrap" title="' . date('Y-m-d H:i:s', (int) $m['received_at']) . '">' . when($m['received_at'])
-            . '</td><td class="nowrap">' . $from . '</td>';
+        $html .= '<tr class="hasspan"><td class="nowrap" title="' . date('Y-m-d H:i:s', (int) $m['received_at']) . '">'
+            . date_cell($m['received_at']) . '</td><td class="nowrap">' . $from . '</td>';
         if ($admin) {
             $phone = ($m['device_alias'] ?? '') !== '' ? $m['device_alias'] : ($m['device'] ?? '—');
             $html .= '<td>' . (admin_reply($m) ? '<i class="muted">admin</i>' : ($m['client_id'] === null ? shared_hint($m) : ($m['username'] !== null ? h($m['username']) : '<i class="muted">deleted client</i>')))
@@ -85,7 +87,6 @@ function inbound_table(string $self, array $rows, string $mode): string
         if ($mode !== 'sim') {
             $html .= '<td>' . inbound_chip($m['kind']) . '</td><td>' . delivery_chip($m) . '</td>';
         }
-        $html .= '<td class="intext">' . inbound_text($m, $mode === 'sim') . '</td>';
         if ($admin) {
             $html .= '<td class="actions">';
             if (($m['kind'] === 'unassigned' || admin_reply($m)) && $clients) {
@@ -96,17 +97,17 @@ function inbound_table(string $self, array $rows, string $mode): string
                 $html .= '<form method="post" action="' . h($self) . '" class="inline assign">' . csrf_field()
                     . '<input type="hidden" name="action" value="inbound_assign"><input type="hidden" name="id" value="' . (int) $m['id'] . '">'
                     . '<input type="hidden" name="back" value="' . h($_SERVER['REQUEST_URI'] ?? $self) . '">'
-                    . '<select name="client_id" aria-label="Client">' . $opts . '</select><button class="plain">Assign</button></form>';
+                    . '<select name="client_id" aria-label="Client">' . $opts . '</select><button>Assign</button></form>';
             }
             if (in_array($m['delivery_status'], ['failed', 'retrying'], true)) {
                 $html .= form($self, 'inbound_retry', 'Retry now', ['id' => $m['id']], 'link');
             }
             if (in_array($m['kind'], ['unassigned', 'sim'], true) || admin_reply($m)) {
-                $html .= form($self, 'inbound_delete', 'Delete', ['id' => $m['id']], 'link');
+                $html .= form($self, 'inbound_delete', 'Delete', ['id' => $m['id']], 'danger');
             }
             $html .= '</td>';
         }
-        $html .= '</tr>';
+        $html .= '</tr>' . span_row($cols, [['Text', '<span class="intext">' . inbound_text($m, $mode === 'sim') . '</span>']]);
     }
     return $html . '</table></div>';
 }

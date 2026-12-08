@@ -146,7 +146,7 @@ try {
         'next stores the mobile network (signal capped at 4)');
     check((int) $dv['rssi_dbm'] === -71 && (int) $dv['wifi_dbm'] === -50 && $dv['wifi_ip'] === '10.0.0.20', 'next stores the dBm values and the Wi-Fi address');
     $html = \SmsBridge\network_html($dv);
-    check(str_contains($html, 'Mobile signal 4/4, -71 dBm') && str_contains($html, 'Carrier · LTE') && str_contains($html, 'Wi-Fi 10.0.0.20')
+    check(str_contains($html, 'Mobile signal 4/4, -71 dBm') && str_contains($html, 'Carrier · LTE') && str_contains($html, 'Wi-Fi · 10.0.0.20')
         && \SmsBridge\app_label('1.1.2') === "android\n1.1.2" && \SmsBridge\app_label('esp32-0.3.0') === "esp32\n0.3.0"
         && \SmsBridge\when_2lines(mktime(20, 38, 0, 12, 7, 2025)) === "Dec 7\n20:38",
         'phones table: signal bars with dBm tooltip, app label, date and time on two lines');

@@ -706,16 +706,30 @@ function network_html(array $d): string
         $w = (int) $d['wifi_dbm'];
         $lv = $w >= -55 ? 3 : ($w >= -67 ? 2 : ($w >= -80 ? 1 : 0));
         $html .= ' · ' . signal_icon($lv, "Wi-Fi signal {$w} dBm", true) . ' Wi-Fi'
-            . (($d['wifi_ip'] ?? '') !== '' ? ' ' . h($d['wifi_ip']) : '');
+            . (($d['wifi_ip'] ?? '') !== '' ? ' · ' . h($d['wifi_ip']) : '');
     }
     return trim($html);
 }
 
-/** "Dec 7, 8:38 PM" on two lines (date, time); "2 s ago" as it is. */
+/** "Dec 7, 20:38" on two lines (date, time); "2 s ago" as it is. Plain text: see date_cell() for HTML. */
 function when_2lines(mixed $t): string
 {
     $s = when($t);
     return h(preg_replace('/^([A-Z][a-z]{2} \d{1,2}), /', "$1\n", $s));
+}
+
+/** A date for a table cell, date and time on two lines ($relative: "2 s ago" for the last hour). */
+function date_cell(mixed $t, bool $relative = true): string
+{
+    return nl2br($relative ? when_2lines($t) : h(str_replace(', ', "\n", fmt_time($t))), false);
+}
+
+/** The line under a table row that spans all its columns ("Text: …", "Error: …"); "" when empty. */
+function span_row(int $cols, array $lines): string
+{
+    $lines = array_filter($lines);
+    return $lines ? '<tr class="spanrow"><td colspan="' . $cols . '">' . implode('', array_map(
+        fn($l) => '<div><span class="spanlabel">' . h($l[0]) . ':</span> ' . $l[1] . '</div>', $lines)) . '</td></tr>' : '';
 }
 
 /** The app column: "android" and "1.1.2", "esp32" and "0.3.0" (the board sends "esp32-0.3.0"), on two lines. */
@@ -1309,18 +1323,21 @@ function device_page(string $self, array $d, ?array $flash): string
 
 function messages_table(string $self, array $rows, bool $full, bool $portal = false): string
 {
-    $showText = $full;
+    // Text (full list) and error go on a line under the row, across all columns.
+    $cols = 5 + ($portal ? 0 : 2) + ($full && !$portal ? 1 : 0) + ($full ? 1 : 0);
     $html = '<div class="tw"><table><tr><th>Created</th><th>To</th>' . ($portal ? '' : '<th>Client</th>')
         . ($full && !$portal ? '<th class="opt">Phone</th>' : '') . '<th class="opt">Parts</th><th>Status</th><th class="opt">Tries</th>'
-        . ($full ? '<th>Sent</th>' : '') . ($showText ? '<th>Text</th>' : '')
-        . '<th>Error</th>' . ($portal ? '' : '<th></th>') . '</tr>';
+        . ($full ? '<th>Sent</th>' : '') . ($portal ? '' : '<th></th>') . '</tr>';
     if (!$rows) {
-        $html .= '<tr><td colspan="12" class="empty">No messages.</td></tr>';
+        $html .= '<tr><td colspan="' . $cols . '" class="empty">No messages.</td></tr>';
     }
     foreach ($rows as $m) {
         $phone = ($m['device_alias'] ?? '') !== '' ? $m['device_alias'] : ($m['device'] ?? null);
-        $html .= '<tr><td class="nowrap" title="' . date('Y-m-d H:i:s', (int) $m['created_at']) . '">'
-            . ($full ? fmt_time($m['created_at']) : when($m['created_at'])) . '</td><td class="nowrap">'
+        $text = $full ? unseal($m['text']) : null;  // no line when the text is no longer kept
+        $span = span_row($cols, [$text !== null ? ['Text', h($text)] : null,
+            (string) $m['error'] !== '' ? ['Error', '<span class="errtxt">' . error_cell((string) $m['error']) . '</span>'] : null]);
+        $html .= '<tr' . ($span !== '' ? ' class="hasspan"' : '') . '><td class="nowrap" title="' . date('Y-m-d H:i:s', (int) $m['created_at']) . '">'
+            . date_cell($m['created_at'], !$full) . '</td><td class="nowrap">'
             . h($m['to_number']) . '</td>' . ($portal ? '' : '<td>' . ((int) $m['client_id'] === 0 ? 'admin'
                 : ($m['username'] !== null ? h($m['username']) : '<i class="muted">deleted client</i>')
                 . match ($m['origin'] ?? '') {
@@ -1332,13 +1349,12 @@ function messages_table(string $self, array $rows, bool $full, bool $portal = fa
             . ($full && !$portal ? '<td class="opt">' . h($phone ?? '—') . '</td>' : '')
             . '<td class="opt">' . (int) $m['parts'] . '</td><td><span class="st ' . h($m['status']) . '">'
             . h(STATUS_LABELS[$m['status']] ?? $m['status']) . '</span></td><td class="opt">' . (int) $m['attempts'] . '</td>'
-            . ($full ? '<td class="nowrap">' . fmt_time($m['sent_at'])
+            . ($full ? '<td class="nowrap">' . date_cell($m['sent_at'], false)
                 . ($m['delivered_at'] !== null ? '<small class="sub">delivered ' . date('H:i', (int) $m['delivered_at']) . '</small>' : '')
                 . '</td>' : '')
-            . ($showText ? '<td class="intext">' . (($t = unseal($m['text'])) !== null ? h($t) : '<i class="muted">—</i>') . '</td>' : '')
-            . '<td class="errtxt">' . error_cell((string) $m['error']) . '</td>' . ($portal ? '' : '<td>'
+            . ($portal ? '' : '<td>'
             . (in_array($m['status'], ['queued', 'leased', 'uncertain'], true) ? form($self, 'cancel', 'Cancel', ['id' => $m['id']], 'link') : '')
-            . '</td>') . '</tr>';
+            . '</td>') . '</tr>' . $span;
     }
     return $html . '</table></div>';
 }
@@ -1504,7 +1520,7 @@ function page(string $title, string $body): void
         . '.head{display:flex;justify-content:space-between;align-items:baseline}.head h2{margin-bottom:12px}'
         . 'td.intext{min-width:16ch;overflow-wrap:anywhere}mark{background:#fff1a8;padding:0 2px;border-radius:3px}'
         . 'label.check{display:flex;flex-direction:row;align-items:center;gap:8px;margin-bottom:4px}label.check input{height:auto}'
-        . 'form.assign{display:inline-flex;gap:6px;align-items:center}form.assign select{height:30px;padding:2px 6px}form.assign button{height:30px;padding:4px 10px}'
+        . 'form.assign{display:inline-flex;gap:6px;align-items:center}form.assign select{height:28px;padding:2px 6px;font-size:13px}tr.hasspan>td{border-bottom:0;padding-bottom:2px}tr.spanrow>td{padding-top:0;font-size:13px}tr.spanrow .spanlabel{color:var(--mut)}tr.spanrow .errtxt{color:var(--err)}tr.spanrow .errtxt .hint{color:var(--fg)}'
         . 'ul.optouts{margin:0 0 8px;padding-left:18px}ul.optouts li{margin:2px 0}'
         . '.chat{display:flex;flex-direction:column;gap:8px;margin-bottom:8px}.bubble{max-width:75%;padding:8px 12px;border-radius:12px;border:1px solid var(--bd)}'
         . '.bubble small{display:block;color:var(--mut);font-size:11px;margin-top:4px}.bubble.out{align-self:flex-end;background:#e7f3ec;border-color:#c9e6d3}'
