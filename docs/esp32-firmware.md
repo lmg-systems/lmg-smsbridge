@@ -1,6 +1,6 @@
 # ESP32 firmware — specification
 
-Status: **built** (`firmware/esp32/`) · version `esp32-0.4.0`
+Status: **built** (`firmware/esp32/`) · version `esp32-1.0.0`
 
 An ESP32 board with a 4G (LTE Cat-1) modem can replace the Android phone as an
 LG-smsBridge sending device. To the server it is just another phone: it speaks the
@@ -115,7 +115,7 @@ Each build writes `firmware/esp32/dist/` (not in git): `lg-smsbridge-esp32-<env>
    `pio run -e tcall_a7670 -t upload --upload-port /dev/cu.usbserial-XXXX`. At the end it
    shows the board's set-up Wi-Fi name, factory password and device key, for its label.
 2. **With esptool only** (`pip install esptool`, no PlatformIO):
-   `esptool --chip esp32 -p /dev/cu.usbserial-XXXX -b 460800 write-flash 0x0 lg-smsbridge-esp32-tcall_a7670-0.3.0.bin`.
+   `esptool --chip esp32 -p /dev/cu.usbserial-XXXX -b 460800 write-flash 0x0 lg-smsbridge-esp32-tcall_a7670-1.0.0.bin`.
    Add `erase-flash` first for a new board. The password is then on the serial console.
 3. **From the browser** (Chrome or Edge on a computer, nothing to install): open the
    flasher page served over https:// or from localhost (`python3 -m http.server -d dist`,
@@ -276,7 +276,7 @@ Time-outs: connect 15 s, whole request 20 s. One HTTPS connection is reused betw
 requests when the server allows keep-alive (closed after an error and when the board changes
 network).
 
-### 6.1 Mobile data (0.4.0)
+### 6.1 Mobile data (1.0.0)
 
 Off by default. When it is on (Phone tab), the board can reach the server through the
 modem's own LTE data connection instead of, or as well as, Wi-Fi.
