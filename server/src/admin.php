@@ -1333,8 +1333,9 @@ function messages_table(string $self, array $rows, bool $full, bool $portal = fa
     }
     foreach ($rows as $m) {
         $phone = ($m['device_alias'] ?? '') !== '' ? $m['device_alias'] : ($m['device'] ?? null);
-        $text = $full ? unseal($m['text']) : null;  // no line when the text is no longer kept
-        $span = span_row($cols, [$text !== null ? ['Text', h($text)] : null,
+        // As in the inbox: the text, or "erased" once its days are over.
+        $text = $full ? '<span class="intext">' . inbound_text($m) . '</span>' : null;
+        $span = span_row($cols, [$text !== null ? ['Text', $text] : null,
             (string) $m['error'] !== '' ? ['Error', '<span class="errtxt">' . error_cell((string) $m['error']) . '</span>'] : null]);
         $html .= '<tr' . ($span !== '' ? ' class="hasspan"' : '') . '><td class="nowrap" title="' . date('Y-m-d H:i:s', (int) $m['created_at']) . '">'
             . date_cell($m['created_at'], !$full) . '</td><td class="nowrap">'
@@ -1541,7 +1542,7 @@ function page(string $title, string $body): void
         . '.inline-label{display:inline-flex;gap:8px;align-items:center;margin:0 8px 0 0}form.dist{display:inline-flex;align-items:center}'
         . '.actions.split{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px}.actions.split>*{margin:0}'
         . 'form.to-right{display:flex;justify-content:flex-end}th.edit,td.edit{width:1%;white-space:nowrap}'
-        . '.hlinks{display:flex;gap:16px;align-items:center;flex-wrap:wrap}.narrow.wide{max-width:560px}'
+        . '.hlinks{display:flex;gap:16px;align-items:center;flex-wrap:wrap}details.fold>summary>.hlinks{margin-left:auto;align-self:flex-start;padding-top:2px}.narrow.wide{max-width:560px}'
         . '.secret{display:flex;gap:10px;align-items:center;flex-wrap:wrap;background:var(--bg);border:1px solid var(--bd);'
         . 'border-radius:8px;padding:12px 14px;margin:8px 0}.secret code{font-size:20px;letter-spacing:1px;word-break:break-all}'
         . 'button.plain{background:#fff;color:var(--fg);border-color:var(--bd)}button:disabled{opacity:.6;cursor:default}'

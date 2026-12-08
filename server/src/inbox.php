@@ -252,9 +252,9 @@ function inbox_card(string $self): string
                LEFT JOIN clients c ON c.id = i.client_id LEFT JOIN devices d ON d.id = i.device_id
                ORDER BY i.id DESC LIMIT 5')->fetchAll();
     return '<section class="card"><details class="fold" data-fold="incoming" open><summary><h2>Incoming '
-        . '<small data-live="inbox_sum">' . inbound_counts() . '</small></h2></summary>'
-        . '<div data-live="inbox_latest">' . inbound_table($self, $rows, 'admin') . '</div>'
-        . '<p class="muted"><a href="' . h("$self/inbox") . '">Open the inbox →</a></p></details></section>';
+        . '<small data-live="inbox_sum">' . inbound_counts() . '</small></h2>'
+        . '<span class="hlinks"><a href="' . h("$self/inbox") . '">Open the inbox →</a></span></summary>'
+        . '<div data-live="inbox_latest">' . inbound_table($self, $rows, 'admin') . '</div></details></section>';
 }
 
 /**
