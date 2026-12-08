@@ -1542,7 +1542,7 @@ function page(string $title, string $body): void
         . '.inline-label{display:inline-flex;gap:8px;align-items:center;margin:0 8px 0 0}form.dist{display:inline-flex;align-items:center}'
         . '.actions.split{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px}.actions.split>*{margin:0}'
         . 'form.to-right{display:flex;justify-content:flex-end}th.edit,td.edit{width:1%;white-space:nowrap}'
-        . '.hlinks{display:flex;gap:16px;align-items:center;flex-wrap:wrap}details.fold>summary>.hlinks{margin-left:auto;align-self:flex-start;padding-top:2px}.narrow.wide{max-width:560px}'
+        . '.hlinks{display:flex;gap:16px;align-items:center;flex-wrap:wrap}.hlinks>form{display:flex}.hlinks button.link{font-size:inherit;line-height:inherit}.hlinks>.muted{margin:0;font-size:inherit}details.fold>summary>.hlinks{margin-left:auto;align-self:flex-start;padding-top:2px}.narrow.wide{max-width:560px}'
         . '.secret{display:flex;gap:10px;align-items:center;flex-wrap:wrap;background:var(--bg);border:1px solid var(--bd);'
         . 'border-radius:8px;padding:12px 14px;margin:8px 0}.secret code{font-size:20px;letter-spacing:1px;word-break:break-all}'
         . 'button.plain{background:#fff;color:var(--fg);border-color:var(--bd)}button:disabled{opacity:.6;cursor:default}'
