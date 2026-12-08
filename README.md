@@ -1,18 +1,21 @@
-# lg-smsbridge
+# LG-smsBridge
 
-An SMS gateway that sends through an Android phone's own SIM card, with no
-third-party service in the path. Any application that talks to a Kannel-style HTTP
-gateway, or to a simple JSON API, can use it — for example to send one-time codes
-without a commercial SMS provider.
+An SMS gateway that sends through your own SIM card, in an Android phone or a small ESP32
+board with a 4G modem, with no third-party service in the path. Replies come back the same
+way. Any application that talks to a Kannel-style HTTP gateway, or to a simple JSON API, can
+use it — for example to send one-time codes without a commercial SMS provider.
 
 ```
-client ──HTTP (Kannel sendsms or JSON)──▶ server (PHP + SQLite or MariaDB) ◀──polls── Android app ──SMS──▶ recipient
+client ──HTTP (Kannel sendsms or JSON)──▶ server (PHP + SQLite or MariaDB) ◀──polls── Android app or ESP32 board ──SMS──▶ recipient
 ```
 
 - `server/` — PHP 8.1+ with SQLite or MariaDB/MySQL. Queue, client API, phone API, admin page,
   integration guide (`/docs`).
 - `android/` — the phone app (Kotlin, Android 8+).
+- `firmware/esp32/` — firmware for a LilyGO T-Call A7670E board, which works as a phone
+  (`docs/esp32-firmware.md`).
 - `docs/protocol.md` — the three interfaces: Kannel, JSON and the phone's.
+- `docs/inbound-sms.md` — receiving replies and incoming SMS.
 
 ## Server on cPanel
 
@@ -27,7 +30,7 @@ and the database stay outside it.
    `/home/ACCOUNT/lg-smsbridge/server/public`. Only `public/` is reachable from the web.
 2. **Database** — see [Database](#database) below.
 3. **Configuration:** copy `server/config.example.php` to `server/config.php` and fill in
-   the database. The secrets also go to the vault, never to git.
+   the database. Keep the secrets out of git.
 4. **Cron** — see [Cron](#cron) below:
    `* * * * * php /home/ACCOUNT/lg-smsbridge/server/bin/cron.php`
 5. **First visit** — see [First visit](#first-visit) below.
@@ -107,7 +110,7 @@ The page asks for the **installation code**: the server has just written it to
 `var/setup.code`, beside `config.php` (option A: `/home/ACCOUNT/lg-smsbridge/server/var/`;
 option B: `/home/ACCOUNT/lg-smsbridge/var/`). Open the file in cPanel's File Manager and type
 the code — only someone with access to the server's files can set the admin password. Then
-**Generate the admin password**: the server creates it and shows it once; copy it to the vault
+**Generate the admin password**: the server creates it and shows it once; copy it to your password manager
 and click **I have copied the password**. The code file is then deleted. Then:
 
 - **Clients → Create client** (e.g. `myapp`). The password is shown once.
@@ -130,6 +133,23 @@ messages and get their results, with examples.
    battery optimization. The phone's name can be changed later in the app (**Save name**).
 4. Leave the phone on the charger and on Wi-Fi. On a dual-SIM phone, messages go out
    through the SIM chosen for SMS in Android's settings.
+
+## ESP32 board (instead of a phone)
+
+A LilyGO T-Call A7670E (V1.0) board — an ESP32 and a 4G modem — does the same job as the
+phone, powered by USB, with no screen and no operating system to look after.
+
+1. **Flash** the firmware: from the browser (`firmware/esp32/flasher/`, Chrome or Edge, with
+   the image and `manifest-tcall_a7670.json` of a release beside it), or with esptool:
+   `esptool --chip esp32 write-flash 0x0 lg-smsbridge-esp32-tcall_a7670-<version>.bin`.
+   To build it yourself: `pio run -e tcall_a7670` in `firmware/esp32/` (PlatformIO).
+2. The board opens its own Wi-Fi network, `LG-smsBridge-XXXX`; its password is printed at the
+   end of flashing and on the serial console. Join it and open `http://192.168.4.1/`.
+3. Add a Wi-Fi network, and on the **Server** tab enter the server address and a pairing
+   code. Mobile data through the board's own SIM can be turned on in the **Phone** tab
+   (off by default; Wi-Fi first unless you choose otherwise).
+
+Details, including the acceptance tests, in `docs/esp32-firmware.md`.
 
 ## Admin password
 
@@ -207,3 +227,11 @@ report the key and that recent messages show their text in the history.
 
 `php server/tests/run.php` runs the whole flow (Kannel, JSON, pairing, leases,
 limits, callbacks, admin) against SQLite and PHP's built-in server.
+
+## License
+
+LG-smsBridge is © 2026 [LG-Systems](https://lg-systems.net) and is released under the
+[MIT License](LICENSE).
+
+The ESP32 firmware is built with the Arduino core for the ESP32 and ArduinoJson, and the
+Android build uses the Gradle wrapper; each keeps its own license.
