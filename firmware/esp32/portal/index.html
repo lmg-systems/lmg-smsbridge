@@ -1,0 +1,410 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b0c10">
+<title>LG-smsBridge device</title>
+<!-- The device's set-up page (docs/esp32-firmware.md §5). Built into the firmware by embed_portal.py,
+     which puts the brand icon in place of the LOGO marker. It talks to the device through /api/… (JSON). -->
+<style>
+:root{--fg:#1d2430;--mut:#667085;--bd:#e4e7ec;--bg:#f6f7f9;--ln:#146c3a;--ok:#127a3e;--err:#b42318;--night:#0b0c10;--signal:#9be3b4}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--fg);background:#dfe3e8;display:flex;align-items:center;justify-content:center}
+.phone{width:390px;height:min(844px,calc(100vh - 32px));border:12px solid var(--night);border-radius:48px;overflow:hidden;background:var(--bg);display:flex;flex-direction:column;box-shadow:0 20px 50px #0004;position:relative}
+@media (max-width:520px),(max-height:600px){body{display:block;background:var(--bg)}.phone{width:100%;height:100vh;height:100dvh;border:0;border-radius:0;box-shadow:none}}
+.sbar{flex:none;height:34px;padding:0 18px;padding-top:env(safe-area-inset-top);background:var(--night);color:#fff;display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600}
+.sbar .time{margin-right:auto;font-variant-numeric:tabular-nums}
+.sbar .op{font-weight:500;opacity:.85;max-width:90px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.sbar .tech{font-size:11px;letter-spacing:.3px}
+.sbar svg{display:block}
+.bars rect{fill:#fff;opacity:.28}.bars rect.on{opacity:1}
+.wf path{stroke:#fff;opacity:.28}.wf path.on{opacity:1}.wf.off path{opacity:.28}
+.srv{width:9px;height:9px;border-radius:50%;background:#667085;box-shadow:0 0 0 2px #fff2}
+.srv.ok{background:var(--signal)}.srv.bad{background:#f97066}.srv.wait{background:#fdb022}
+.appbar{flex:none;display:flex;align-items:center;gap:10px;padding:12px 16px 10px;background:#fff;border-bottom:1px solid var(--bd)}
+.appbar svg{width:34px;height:34px;flex:none}
+.appbar h1{font-size:19px;margin:0;line-height:1.15}
+.appbar small{display:block;color:var(--mut);font-size:12px}
+main{flex:1;overflow-y:auto;padding:4px 12px 16px;-webkit-overflow-scrolling:touch}
+section.tab{display:none}section.tab.on{display:block}
+.card{background:#fff;border:1px solid var(--bd);border-radius:14px;padding:12px 14px;margin:10px 0}
+.card h2{font-size:13px;text-transform:uppercase;letter-spacing:.5px;color:var(--mut);margin:0 0 6px;font-weight:600}
+.hero{display:flex;align-items:center;gap:14px}
+.hero .big{font-size:20px;font-weight:600;line-height:1.2}
+.hero .sub{color:var(--mut);font-size:13px}
+.hero svg.bars rect{fill:var(--ln);opacity:.2}.hero svg.bars rect.on{opacity:1}
+.hero svg.wf path{stroke:var(--ln)}
+dl{margin:0;display:grid;grid-template-columns:auto 1fr}
+dt{color:var(--mut);padding:5px 0;border-top:1px solid #f0f2f5}
+dd{margin:0;padding:5px 0 5px 12px;text-align:right;border-top:1px solid #f0f2f5;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+dt:first-of-type,dd:first-of-type{border-top:0}
+label{display:block;font-size:13px;color:var(--mut);margin:10px 0 4px}
+label small{color:var(--mut)}
+input{width:100%;height:40px;font:inherit;padding:8px 10px;border:1px solid var(--bd);border-radius:8px;background:#fff;color:var(--fg)}
+input:focus{outline:2px solid #9be3b4;border-color:var(--ln)}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+button{height:38px;font:inherit;font-size:14px;padding:6px 14px 2px;border:1px solid transparent;border-bottom:7px solid var(--ln);border-radius:8px;background:var(--night);color:var(--signal);cursor:pointer}
+button.plain{background:#fff;color:var(--ln);border:1px solid var(--ln);padding:7px 14px}
+button.danger{background:var(--err);color:#fff;border-bottom-color:var(--night)}
+button.link{background:none;border:0;color:var(--ln);height:auto;padding:4px 6px}
+button:disabled{opacity:.5}
+.note{color:var(--mut);font-size:13px;margin:8px 0 0}
+.st{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;background:#eef0f3;white-space:nowrap}
+.st.ok{background:#e7f6ec;color:var(--ok)}.st.bad{background:#fdecea;color:var(--err)}.st.wait{background:#fff1dc;color:#8a4b00}
+.err{color:var(--err)}
+ul.list{list-style:none;margin:0;padding:0}
+ul.list li{display:flex;align-items:center;gap:8px;padding:8px 0;border-top:1px solid #f0f2f5}
+ul.list li:first-child{border-top:0}
+ul.list .grow{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.scan button{height:30px;padding:2px 10px;font-size:13px;margin:4px 4px 0 0;background:#fff;color:var(--fg);border:1px solid var(--bd)}
+.sms{display:flex;flex-direction:column;gap:8px;padding:6px 0}
+.msg{max-width:86%;padding:8px 11px;border-radius:16px;background:#fff;border:1px solid var(--bd)}
+.msg.out{align-self:flex-end;background:#e7f3ec;border-color:#cfe6d7;border-bottom-right-radius:4px}
+.msg.in{align-self:flex-start;border-bottom-left-radius:4px}
+.msg .meta{font-size:12px;color:var(--mut);display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:2px}
+.msg .meta b{color:var(--fg);font-weight:600}
+.msg .txt{white-space:pre-wrap;overflow-wrap:anywhere}
+nav{flex:none;display:flex;background:#fff;border-top:1px solid var(--bd);padding:6px 4px calc(6px + env(safe-area-inset-bottom))}
+nav button{flex:1;height:auto;background:none;border:0;color:var(--mut);padding:4px 0;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:11px;border-radius:0}
+nav button span.ic{width:52px;height:30px;border-radius:15px;display:flex;align-items:center;justify-content:center}
+nav button svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+nav button.on{color:var(--ln);font-weight:600}
+nav button.on span.ic{background:#e7f3ec}
+nav button svg.mark{width:30px;height:30px;stroke:none}
+.toast{position:absolute;left:16px;right:16px;bottom:84px;padding:10px 14px;border-radius:10px;background:var(--night);color:#fff;font-size:14px;opacity:0;transform:translateY(8px);transition:.2s;pointer-events:none}
+.toast.on{opacity:1;transform:none}.toast.bad{background:var(--err)}
+.offline{display:none;background:#fff1dc;color:#8a4b00;font-size:13px;padding:6px 16px}
+.offline.on{display:block}
+</style>
+</head>
+<body>
+<div class="phone">
+  <div class="sbar" aria-label="Status">
+    <span class="time" id="clock">--:--</span>
+    <span class="op" id="sb-op"></span>
+    <svg class="bars" id="sb-bars" width="17" height="12" viewBox="0 0 17 12" aria-hidden="true"><rect x="0" y="8" width="3" height="4" rx="1"/><rect x="4.5" y="5.5" width="3" height="6.5" rx="1"/><rect x="9" y="3" width="3" height="9" rx="1"/><rect x="13.5" y="0" width="3" height="12" rx="1"/></svg>
+    <span class="tech" id="sb-tech"></span>
+    <svg class="wf" id="sb-wifi" width="16" height="12" viewBox="0 0 16 12" fill="none" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M1 4.2a10.5 10.5 0 0 1 14 0"/><path d="M3.4 6.7a7 7 0 0 1 9.2 0"/><path d="M5.8 9.1a3.4 3.4 0 0 1 4.4 0"/><path d="M8 11.4h.01" stroke-width="2.6"/></svg>
+    <span class="srv" id="sb-srv" title="Server"></span>
+  </div>
+  <div class="offline" id="offline">No answer from the device. Is this phone still on its set-up Wi-Fi?</div>
+  <div class="appbar">
+    <!--LOGO-->
+    <div><h1 id="title">Device</h1><small id="subtitle">LG-smsBridge</small></div>
+  </div>
+
+  <main>
+    <!-- Device -->
+    <section class="tab" id="t-device">
+      <div class="card">
+        <h2>This device</h2>
+        <dl>
+          <dt>Name</dt><dd id="d-name"></dd>
+          <dt>Device key</dt><dd id="d-key"></dd>
+          <dt>Firmware</dt><dd id="d-fw"></dd>
+          <dt>Board</dt><dd id="d-board"></dd>
+          <dt>Running for</dt><dd id="d-up"></dd>
+          <dt>Free memory</dt><dd id="d-heap"></dd>
+          <dt>Last restart</dt><dd id="d-reset"></dd>
+        </dl>
+      </div>
+      <form class="card" data-api="/api/name">
+        <h2>Name</h2>
+        <label for="f-name">Name of this device <small>(as the server lists it)</small></label>
+        <input id="f-name" name="name" maxlength="60" required autocomplete="off">
+        <div class="row"><button>Save</button></div>
+      </form>
+      <div class="card">
+        <h2>Set-up Wi-Fi</h2>
+        <dl>
+          <dt>Network</dt><dd id="d-ap"></dd>
+          <dt>Closes</dt><dd id="d-closes"></dd>
+        </dl>
+        <form data-api="/api/portalpass">
+          <label for="f-pp">New password <small>(at least 8 characters; applies when it opens again)</small></label>
+          <input id="f-pp" name="pp" type="password" minlength="8" required autocomplete="new-password">
+          <div class="row"><button>Change password</button></div>
+        </form>
+        <p class="note">On the set-up Wi-Fi the page opens without a password. From any other network (the board's own address on your Wi-Fi) the browser asks for user <b>admin</b> and this password. While the device works, the set-up Wi-Fi closes after 15 minutes without use.</p>
+        <div class="row"><button class="plain" data-post="/api/close" data-confirm="Close the set-up Wi-Fi now? Hold the BOOT button 5 seconds to open it again.">Close the set-up Wi-Fi</button></div>
+      </div>
+      <div class="card">
+        <h2>Restart</h2>
+        <div class="row">
+          <button class="plain" data-post="/api/restart" data-confirm="Restart the device?">Restart</button>
+          <button class="danger" data-post="/api/reset" data-confirm="Erase every setting (Wi-Fi, server, pairing, PIN) and restart?">Factory reset</button>
+        </div>
+        <p class="note">Hold the BOOT button 5 s to open this page, 15 s for a factory reset.</p>
+      </div>
+    </section>
+
+    <!-- Phone (mobile network, SIM, modem) -->
+    <section class="tab" id="t-phone">
+      <div class="card hero">
+        <svg class="bars" id="p-bars" width="44" height="32" viewBox="0 0 17 12" aria-hidden="true"><rect x="0" y="8" width="3" height="4" rx="1"/><rect x="4.5" y="5.5" width="3" height="6.5" rx="1"/><rect x="9" y="3" width="3" height="9" rx="1"/><rect x="13.5" y="0" width="3" height="12" rx="1"/></svg>
+        <div><div class="big" id="p-op"></div><div class="sub" id="p-sub"></div></div>
+      </div>
+      <div class="card">
+        <h2>Mobile network</h2>
+        <dl>
+          <dt>Registered</dt><dd id="p-reg"></dd>
+          <dt>Technology</dt><dd id="p-tech"></dd>
+          <dt>Signal</dt><dd id="p-dbm"></dd>
+          <dt>MCC-MNC</dt><dd id="p-mcc"></dd>
+          <dt>LTE band</dt><dd id="p-band"></dd>
+          <dt>RSRP</dt><dd id="p-rsrp"></dd>
+          <dt>RSRQ</dt><dd id="p-rsrq"></dd>
+          <dt>SINR</dt><dd id="p-sinr"></dd>
+          <dt>Cell</dt><dd id="p-cell"></dd>
+        </dl>
+      </div>
+      <div class="card">
+        <h2>SIM</h2>
+        <dl>
+          <dt>State</dt><dd id="p-sim"></dd>
+          <dt>ICCID</dt><dd id="p-iccid"></dd>
+          <dt>SMS centre</dt><dd id="p-smsc"></dd>
+          <dt>PIN</dt><dd id="p-pin"></dd>
+        </dl>
+        <form data-api="/api/pin">
+          <label for="f-pin">SIM PIN <small>(only if the card asks for one)</small></label>
+          <input id="f-pin" name="pin" type="password" inputmode="numeric" pattern="[0-9]{4,8}" required autocomplete="off">
+          <div class="row"><button>Save PIN</button></div>
+        </form>
+        <p class="note">A wrong PIN is never tried twice: the card would lock after three.</p>
+      </div>
+      <div class="card">
+        <h2>Modem</h2>
+        <dl>
+          <dt>Model</dt><dd id="p-model"></dd>
+          <dt>Revision</dt><dd id="p-rev"></dd>
+          <dt>IMEI</dt><dd id="p-imei"></dd>
+        </dl>
+      </div>
+    </section>
+
+    <!-- Wi-Fi -->
+    <section class="tab" id="t-wifi">
+      <div class="card hero">
+        <svg class="wf" id="w-icon" width="40" height="30" viewBox="0 0 16 12" fill="none" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M1 4.2a10.5 10.5 0 0 1 14 0"/><path d="M3.4 6.7a7 7 0 0 1 9.2 0"/><path d="M5.8 9.1a3.4 3.4 0 0 1 4.4 0"/><path d="M8 11.4h.01" stroke-width="2.4"/></svg>
+        <div><div class="big" id="w-ssid"></div><div class="sub" id="w-sub"></div></div>
+      </div>
+      <div class="card">
+        <h2>Connection</h2>
+        <dl>
+          <dt>IP address</dt><dd id="w-ip"></dd>
+          <dt>Host name</dt><dd id="w-host"></dd>
+          <dt>MAC</dt><dd id="w-mac"></dd>
+        </dl>
+      </div>
+      <div class="card">
+        <h2>Saved networks</h2>
+        <ul class="list" id="w-nets"></ul>
+        <p class="note">The device joins the first one it finds, starting with the one that worked last. Up to 5.</p>
+      </div>
+      <form class="card" data-api="/api/wifi/add" id="w-add">
+        <h2>Add a network</h2>
+        <label for="f-ssid">Network name</label>
+        <input id="f-ssid" name="ssid" required maxlength="32" autocomplete="off" autocapitalize="none">
+        <div class="scan" id="w-scan"></div>
+        <label for="f-wpass">Password <small>(empty for an open network; for a saved one, empty keeps it)</small></label>
+        <input id="f-wpass" name="pass" type="password" maxlength="63" autocomplete="off">
+        <div class="row"><button>Save network</button><button type="button" class="plain" id="w-rescan">Search again</button></div>
+      </form>
+    </section>
+
+    <!-- LG-smsBridge server -->
+    <section class="tab" id="t-server">
+      <div class="card hero">
+        <span class="st" id="s-chip" style="font-size:14px;padding:4px 12px"></span>
+        <div><div class="big" id="s-host"></div><div class="sub" id="s-sub"></div></div>
+      </div>
+      <div class="card">
+        <h2>Sending</h2>
+        <p class="note" style="margin-top:0" id="s-pausenote"></p>
+        <div class="row"><button id="s-pausebtn" data-post="/api/pause" data-i=""></button></div>
+      </div>
+      <div class="card">
+        <h2>Server</h2>
+        <dl>
+          <dt>Address</dt><dd id="s-url"></dd>
+          <dt>Paired</dt><dd id="s-paired"></dd>
+          <dt>Last contact</dt><dd id="s-contact"></dd>
+          <dt>Reports waiting</dt><dd id="s-reports"></dd>
+          <dt>Received SMS</dt><dd id="s-inbound"></dd>
+          <dt>SMS sent</dt><dd id="s-sent"></dd>
+          <dt>Last problem</dt><dd id="s-error"></dd>
+        </dl>
+      </div>
+      <form class="card" data-api="/api/pair">
+        <h2 id="s-pairtitle">Pair</h2>
+        <label for="f-server">Server address</label>
+        <input id="f-server" name="server" type="url" required placeholder="https://example.com/lg-smsbridge" autocomplete="off" autocapitalize="none">
+        <label for="f-code">Pairing code <small>(server dashboard: Pair a phone)</small></label>
+        <input id="f-code" name="code" placeholder="XXXX-XXXX" autocomplete="off" autocapitalize="characters">
+        <div class="row"><button id="s-pairbtn">Pair</button></div>
+        <p class="note">With a code the device pairs at once. Without one, only the address is saved.</p>
+      </form>
+      <div class="card" id="s-unpaircard">
+        <h2>Unpair</h2>
+        <p class="note" style="margin-top:0">The device stops working for the server until it is paired again with a new code.</p>
+        <div class="row"><button class="danger" data-post="/api/unpair" data-confirm="Forget the pairing with the server?">Unpair</button></div>
+      </div>
+    </section>
+
+    <!-- SMS -->
+    <section class="tab" id="t-sms">
+      <div class="sms" id="m-list"></div>
+      <p class="note">The last 30 messages since the device started, kept in its memory only. The server keeps the full history.</p>
+    </section>
+  </main>
+
+  <div class="toast" id="toast" role="status"></div>
+
+  <nav aria-label="Sections">
+    <button data-tab="device"><span class="ic"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><path d="M9 2.5V6M15 2.5V6M9 18v3.5M15 18v3.5M2.5 9H6M2.5 15H6M18 9h3.5M18 15h3.5"/></svg></span>Device</button>
+    <button data-tab="phone"><span class="ic"><svg viewBox="0 0 24 24"><path d="M12 11v10M9 21h6"/><circle cx="12" cy="9" r="1.6"/><path d="M8.2 5.2a5.4 5.4 0 0 0 0 7.6M15.8 5.2a5.4 5.4 0 0 1 0 7.6M5.3 2.3a9.5 9.5 0 0 0 0 13.4M18.7 2.3a9.5 9.5 0 0 1 0 13.4"/></svg></span>Phone</button>
+    <button data-tab="wifi"><span class="ic"><svg viewBox="0 0 24 24"><path d="M2 8.8a14.5 14.5 0 0 1 20 0M5.2 12.3a10 10 0 0 1 13.6 0M8.5 15.8a5.2 5.2 0 0 1 7 0"/><path d="M12 19.5h.01" stroke-width="3"/></svg></span>Wi-Fi</button>
+    <button data-tab="server"><span class="ic"><!--LOGO-MONO--></span>Server</button>
+    <button data-tab="sms"><span class="ic"><svg viewBox="0 0 24 24"><path d="M4 5h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H9l-5 4v-4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z"/><path d="M7.5 9.5h9M7.5 12.5h6"/></svg></span>SMS</button>
+  </nav>
+</div>
+
+<script>
+(function(){
+"use strict";
+var S=null,tab="device",loaded=false,scanTimer=null;
+var TITLES={device:"Device",phone:"Phone",wifi:"Wi-Fi",server:"LG-smsBridge",sms:"SMS"};
+function $(id){return document.getElementById(id)}
+function set(id,v){var e=$(id);if(e)e.textContent=(v===undefined||v===null||v==="")?"—":v}
+function esc(s){return String(s).replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
+function dur(s){if(s<0)return"never";if(s<60)return s+" s";if(s<3600)return Math.floor(s/60)+" min";if(s<86400)return Math.floor(s/3600)+" h "+Math.floor(s%3600/60)+" min";return Math.floor(s/86400)+" d "+Math.floor(s%86400/3600)+" h"}
+function ago(s){return s<0?"never":(s<5?"just now":dur(s)+" ago")}
+function wifiLevel(r){return r>=-55?4:r>=-65?3:r>=-75?2:r>=-85?1:0}
+function bars(id,n){var r=$(id).querySelectorAll("rect");for(var i=0;i<r.length;i++)r[i].classList.toggle("on",i<n)}
+function wifiIcon(id,on,lvl){var e=$(id),p=e.querySelectorAll("path"),need=[3,2,1,0];e.classList.toggle("off",!on);
+  for(var i=0;i<p.length;i++)p[i].classList.toggle("on",on&&lvl>=need[i])}  // outer, middle, inner arc, dot
+var toastT;function toast(msg,bad){var t=$("toast");t.textContent=msg;t.className="toast on"+(bad?" bad":"");clearTimeout(toastT);toastT=setTimeout(function(){t.className="toast"},bad?6000:3500)}
+function clock(){var d=new Date();$("clock").textContent=("0"+d.getHours()).slice(-2)+":"+("0"+d.getMinutes()).slice(-2)}
+
+function chip(state){
+  var ok={connected:1,paired:1},wait={"not paired":1,"no Wi-Fi":1,"no mobile network":1,paused:1};
+  return ok[state]?"ok":(wait[state]?"wait":"bad")}
+
+function render(){
+  if(!S)return;var d=S.device,p=S.phone,w=S.wifi,s=S.server;
+  // status bar
+  set("sb-op",p.registered?p.op:(p.sim==="ready"?"No service":"No SIM"));
+  bars("sb-bars",p.registered?p.level:0);set("sb-tech",p.registered?p.tech:"");
+  wifiIcon("sb-wifi",w.connected,wifiLevel(w.rssi));
+  var c=chip(s.state);$("sb-srv").className="srv "+(c==="ok"?"ok":c==="wait"?"wait":"bad");$("sb-srv").title="Server: "+s.state;
+  set("subtitle",d.name);
+  // device
+  set("d-name",d.name);set("d-key",d.key);set("d-fw",d.fw);set("d-board",d.board);set("d-up",dur(d.uptime));
+  set("d-heap",Math.round(d.heap/1024)+" KB");set("d-reset",d.reset||"normal start");
+  set("d-ap",d.ap);set("d-closes",d.closeKind==="timer"?"in "+dur(Math.max(0,d.closesIn)):d.closeKind==="idle"?"after "+dur(Math.max(0,d.closesIn))+" more without use"
+    :"when closed here (it stays open while the device needs settings)");
+  // phone
+  set("p-op",p.registered?p.op:(p.sim==="ready"?"Not registered":"SIM: "+p.sim));
+  set("p-sub",p.registered?(p.tech+" · "+p.dbm+" dBm"):"");bars("p-bars",p.registered?p.level:0);
+  set("p-reg",p.registered?"yes":"no");set("p-tech",p.tech);set("p-dbm",p.dbm?p.dbm+" dBm ("+p.level+"/4)":"");
+  var l=p.lte||{};set("p-mcc",l.mccmnc);set("p-band",l.band?"B"+l.band+(l.earfcn?" · EARFCN "+l.earfcn:""):"");
+  set("p-rsrp",l.rsrp!==undefined?l.rsrp+" dBm":"");set("p-rsrq",l.rsrq!==undefined?l.rsrq+" dB":"");
+  set("p-sinr",l.sinr!==undefined?l.sinr+" dB":"");set("p-cell",l.cell?l.cell+" · PCI "+l.pci+" · TAC "+l.tac:"");
+  set("p-sim",p.sim);set("p-iccid",p.iccid);set("p-smsc",p.smsc);
+  set("p-pin",p.pinRejected?"refused by the card":(p.pinSet?"saved":"none"));
+  $("p-pin").className=p.pinRejected?"err":"";
+  set("p-model",p.model);set("p-rev",p.revision);set("p-imei",p.imei);
+  // wi-fi
+  set("w-ssid",w.connected?w.ssid:(w.nets.length?"Not connected":"No network saved"));
+  set("w-sub",w.connected?(w.rssi+" dBm"):(w.nets.length?"Trying the saved networks…":"Add one below"));
+  wifiIcon("w-icon",w.connected,wifiLevel(w.rssi));
+  set("w-ip",w.connected?w.ip:"");set("w-host",w.host);set("w-mac",w.mac);
+  var h="";w.nets.forEach(function(n,i){
+    var cur=w.connected&&n.ssid===w.ssid;
+    h+='<li><span class="grow">'+esc(n.ssid)+(cur?' <span class="st ok">connected</span>':'')+(n.open?' <span class="st">open</span>':'')+'</span>'
+      +(i>0?'<button class="link" data-post="/api/wifi/up" data-i="'+i+'" title="Move up" aria-label="Move up">↑</button>':'')
+      +'<button class="link" data-post="/api/wifi/del" data-i="'+i+'" data-confirm="Forget '+esc(n.ssid)+'?" title="Forget" aria-label="Forget">✕</button></li>'});
+  $("w-nets").innerHTML=h||'<li class="note">None yet.</li>';
+  // server
+  var cs=chip(s.state);$("s-chip").className="st "+cs;$("s-chip").textContent=s.state+(s.stopped?" · stopped":"");
+  set("s-host",s.url?s.url.replace(/^https?:\/\//,"").replace(/\/.*$/,""):"No server set");
+  set("s-sub",s.paired?("as "+d.name+(s.alias?" · alias "+s.alias:"")):"Not paired");
+  set("s-url",s.url);set("s-paired",s.paired?"yes":"no");set("s-contact",ago(s.contact));
+  set("s-reports",String(s.reports));set("s-inbound",s.inbound?"forwarded to the server":"not forwarded (off on the server)");
+  set("s-sent",s.sent+" since start");set("s-error",s.error);$("s-error").className=s.error?"err":"";
+  var pb=$("s-pausebtn");pb.textContent=s.paused?"Resume sending":"Pause sending";pb.setAttribute("data-on",s.paused?"0":"1");
+  pb.className=s.paused?"":"plain";pb.disabled=!s.paired;
+  set("s-pausenote",s.paused?"Paused: the device takes no messages from the server's queue. Delivery reports and received SMS still go to the server, which shows the device as paused."
+    :"Taking messages from the server's queue. Pause to stop taking new ones (for example while changing the SIM); the server keeps them queued for other phones or until you resume.");
+  set("s-pairtitle",s.paired?"Pair again":"Pair");$("s-unpaircard").style.display=s.paired?"":"none";
+  // first load: fill the forms
+  if(!loaded){loaded=true;$("f-name").value=d.name;$("f-server").value=s.url||""}
+}
+
+function renderSms(items){
+  var main=document.querySelector("main"),atEnd=main.scrollHeight-main.scrollTop-main.clientHeight<40,h="";
+  items.forEach(function(m){
+    var st=m.st,cls=({delivered:"ok",forwarded:"ok",sent:"",received:"wait",failed:"bad",undelivered:"bad",dropped:"bad"})[st]||"";
+    var when=new Date(Date.now()-m.age*1000);
+    h+='<div class="msg '+(m.out?"out":"in")+'"><div class="meta"><b>'+(m.out?"To ":"From ")+esc(m.num)+'</b>'
+      +'<span>'+("0"+when.getHours()).slice(-2)+":"+("0"+when.getMinutes()).slice(-2)+(m.age>86400?" · "+when.toLocaleDateString():"")+'</span>'
+      +'<span class="st '+cls+'">'+esc(st)+'</span></div><div class="txt">'+esc(m.text)+'</div></div>'});
+  var had=$("m-list").getAttribute("data-n");
+  $("m-list").innerHTML=h||'<p class="note" style="text-align:center;margin:40px 0">No messages since the device started.</p>';
+  $("m-list").setAttribute("data-n",items.length);
+  if(had===null||(atEnd&&String(items.length)!==had))main.scrollTop=main.scrollHeight;  // newest at the bottom, like a chat
+}
+
+function get(url,cb){var x=new XMLHttpRequest();x.open("GET",url);x.timeout=8000;
+  x.onload=function(){if(x.status===200){$("offline").classList.remove("on");try{cb(JSON.parse(x.responseText))}catch(e){}}};
+  x.onerror=x.ontimeout=function(){$("offline").classList.add("on")};x.send()}
+function post(url,data,cb){var x=new XMLHttpRequest();x.open("POST",url);x.timeout=45000;
+  x.setRequestHeader("Content-Type","application/x-www-form-urlencoded");
+  x.onload=function(){var r={ok:false,msg:"Error "+x.status};try{r=JSON.parse(x.responseText)}catch(e){}cb(r)};
+  x.onerror=x.ontimeout=function(){cb({ok:false,msg:"No answer from the device"})};x.send(data)}
+function enc(o){var a=[];for(var k in o)a.push(encodeURIComponent(k)+"="+encodeURIComponent(o[k]));return a.join("&")}
+
+var active=false;["pointerdown","keydown","scroll","touchstart"].forEach(function(e){document.addEventListener(e,function(){active=true},{passive:true,capture:true})});
+function load(){if(document.hidden)return;  // a hidden tab neither refreshes nor keeps the portal open
+  get("/api/state"+(active?"?active=1":""),function(j){S=j;render()});active=false;if(tab==="sms")get("/api/sms",function(j){renderSms(j.items)})}
+function scan(){get("/api/scan",function(j){
+  if(j.busy){clearTimeout(scanTimer);scanTimer=setTimeout(scan,1500)}
+  var h="";(j.nets||[]).forEach(function(n){h+='<button type="button" data-ssid="'+esc(n.ssid)+'">'+esc(n.ssid)+' <small>'+n.rssi+(n.open?" · open":"")+'</small></button>'});
+  $("w-scan").innerHTML=h||(j.busy?'<span class="note">Searching…</span>':'')})}
+
+function show(t){tab=t;try{localStorage.tab=t}catch(e){}
+  var b=document.querySelectorAll("nav button");for(var i=0;i<b.length;i++)b[i].classList.toggle("on",b[i].getAttribute("data-tab")===t);
+  var s=document.querySelectorAll("section.tab");for(i=0;i<s.length;i++)s[i].classList.toggle("on",s[i].id==="t-"+t);
+  set("title",TITLES[t]);document.querySelector("main").scrollTop=0;
+  if(t==="wifi")scan();if(t==="sms"){$("m-list").removeAttribute("data-n");get("/api/sms",function(j){renderSms(j.items)})}}
+
+document.addEventListener("click",function(e){
+  var b=e.target.closest("button");if(!b)return;
+  if(b.hasAttribute("data-tab")){show(b.getAttribute("data-tab"));return}
+  if(b.hasAttribute("data-ssid")){$("f-ssid").value=b.getAttribute("data-ssid");$("f-wpass").focus();return}
+  if(b.id==="w-rescan"){post("/api/scan","",function(){});$("w-scan").innerHTML='<span class="note">Searching…</span>';setTimeout(scan,1500);return}
+  var url=b.getAttribute("data-post");if(!url)return;
+  var q=b.getAttribute("data-confirm");if(q&&!confirm(q))return;
+  b.disabled=true;post(url,enc({i:b.getAttribute("data-i")||"",on:b.getAttribute("data-on")||""}),function(r){b.disabled=false;toast(r.msg,!r.ok);load()})});
+
+document.addEventListener("submit",function(e){
+  var f=e.target,url=f.getAttribute("data-api");if(!url)return;e.preventDefault();
+  var o={},els=f.querySelectorAll("input[name]");for(var i=0;i<els.length;i++)o[els[i].name]=els[i].value.trim();
+  var btn=f.querySelector("button:not([type=button])");btn.disabled=true;
+  if(url==="/api/pair"&&o.code)toast("Pairing… this can take up to 30 s");
+  post(url,enc(o),function(r){btn.disabled=false;toast(r.msg,!r.ok);
+    if(r.ok){var pw=f.querySelectorAll("input[type=password]");for(var i=0;i<pw.length;i++)pw[i].value="";
+      if(url==="/api/wifi/add")$("f-ssid").value="";if(url==="/api/pair")$("f-code").value=""}
+    load()})});
+
+try{tab=localStorage.tab||"device"}catch(e){}
+if(!TITLES[tab])tab="device";
+show(tab);clock();setInterval(clock,5000);load();setInterval(load,5000);
+document.addEventListener("visibilitychange",function(){if(!document.hidden){active=true;load()}});
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Flash an LG-smsBridge ESP32 board</title>
+<!-- Browser flasher (ESP Web Tools, Web Serial: Chrome or Edge on a computer). release.py copies it into
+     dist/ next to the firmware image and manifest-*.json. Served over https://, or http://localhost. -->
+<script type="module" src="https://unpkg.com/esp-web-tools@10.1.0/dist/web/install-button.js?module"></script>
+<style>
+:root{--fg:#1d2430;--mut:#667085;--bd:#e4e7ec;--bg:#f6f7f9;--ln:#146c3a;--night:#0b0c10;--signal:#9be3b4}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--fg);background:var(--bg)}
+header{background:var(--night);color:#fff;padding:18px 20px}
+header h1{margin:0;font-size:20px}header p{margin:4px 0 0;color:var(--signal);font-size:14px}
+main{max-width:640px;margin:0 auto;padding:8px 16px 32px}
+.card{background:#fff;border:1px solid var(--bd);border-radius:12px;padding:16px;margin:16px 0}
+h2{font-size:16px;margin:0 0 8px}
+ol{margin:0;padding-left:20px}li{margin:6px 0}
+code{background:#eef0f3;padding:1px 5px;border-radius:4px}
+esp-web-install-button button,button.go{height:42px;font:inherit;font-size:15px;padding:6px 18px 2px;border:0;border-bottom:7px solid var(--ln);border-radius:8px;background:var(--night);color:var(--signal);cursor:pointer}
+.warn{background:#fff1dc;color:#8a4b00;border-radius:8px;padding:10px 12px}
+small{color:var(--mut)}
+pre{background:var(--night);color:var(--signal);padding:10px 12px;border-radius:8px;overflow-x:auto;font-size:13px;margin:8px 0}
+p{margin:10px 0}
+</style>
+</head>
+<body>
+<header><h1>LG-smsBridge — flash an ESP32 board</h1><p>LilyGO T-Call A7670E · firmware <span id="ver">…</span></p></header>
+<main>
+  <div class="card">
+    <h2>1. Connect and install</h2>
+    <ol>
+      <li>Use <b>Chrome</b> or <b>Edge</b> on a computer (Safari and Firefox cannot talk to USB devices).</li>
+      <li>Connect the board by USB (with its antenna; the battery or 5 V supply is not needed to flash).</li>
+      <li>Press the button and choose the board's port (<code>USB Single Serial</code>, <code>CH9102</code> or <code>CP210x</code>).</li>
+    </ol>
+    <p>
+      <esp-web-install-button manifest="manifest-tcall_a7670.json">
+        <button slot="activate" class="go">Install on the board</button>
+        <span slot="unsupported" class="warn">This browser cannot flash boards: open this page in Chrome or Edge on a computer.</span>
+        <span slot="not-allowed" class="warn">The page must be opened over https:// (or from localhost) to use USB.</span>
+      </esp-web-install-button>
+    </p>
+    <p><small>"Erase device" is offered on a new install: choose it for a new board. On a board already in use, leave it
+      off to keep its settings and pairing.</small></p>
+  </div>
+  <div class="card" id="password">
+    <h2>2. Find the set-up password</h2>
+    <p>Each board makes its own password for its set-up Wi-Fi the first time it starts. The board has no screen:
+      it writes the password on its USB connection every time it starts, and this page can show you those lines.</p>
+    <ol>
+      <li>When the install ends, press <b>Next</b>, then <b>Logs &amp; console</b>.
+        <small>On a board installed earlier: press <i>Install on the board</i> again, choose its port and then
+        <b>Logs &amp; console</b> (nothing is installed).</small></li>
+      <li>Press <b>Reset device</b> in that window (or the board's small <b>RST</b> button). The board starts again and
+        writes its first lines.</li>
+      <li>Near the top, find these lines:
+        <pre>device key: esp32-1a2b3c4d5e6f7a8b
+configuration Wi-Fi: LG-smsBridge-7a8b  password: Ab3dEf7hJk</pre>
+        <small>The Wi-Fi name ends with the last 4 characters of the device key; the password has 10 letters and digits
+        (no 0, O, 1, l or I, so it is easy to read). These are examples: your board shows its own.</small></li>
+      <li><b>Write the Wi-Fi name and the password on a label</b> and stick it on the board.</li>
+    </ol>
+    <p><b>The password does not change.</b> It is made once per board and stays the same after a factory reset (holding the
+      board's BOOT button 15 s), so the label stays right. Only erasing the board completely ("Erase device" when
+      installing) makes a new one: then read it again here.</p>
+    <p><b>If you changed it</b> on the set-up page and forgot the new one, do a factory reset: the label's password works
+      again (the Wi-Fi networks, the server and the pairing are erased too).</p>
+    <p><b>No line with the password?</b> Press Reset device again and wait 5 s (the first lines come at once, before the
+      modem starts). Close any other program using the board's port (a serial monitor, another browser tab). If the
+      window shows nothing at all, choose the port again: it is the one that appears when you plug the board in.</p>
+    <p><small>With a terminal instead: <code>pio device monitor -b 115200</code> (PlatformIO) or
+      <code>screen /dev/cu.usbserial-XXXX 115200</code> (Mac), then press the board's RST button.</small></p>
+  </div>
+  <div class="card">
+    <h2>3. Set it up</h2>
+    <ol>
+      <li>On a phone, join the Wi-Fi <code>LG-smsBridge-xxxx</code> with that password: the set-up page opens
+        (or go to <code>http://192.168.4.1/</code>).</li>
+      <li><b>Wi-Fi</b> tab: add your network. <b>Server</b> tab: the server address and a pairing code from the server's
+        dashboard (<i>Pair a phone</i>).</li>
+    </ol>
+  </div>
+</main>
+<script>
+fetch("manifest-tcall_a7670.json").then(function(r){return r.json()}).then(function(m){document.getElementById("ver").textContent=m.version}).catch(function(){});
+</script>
+</body>
+</html>

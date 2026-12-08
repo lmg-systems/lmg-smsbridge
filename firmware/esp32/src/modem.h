@@ -23,7 +23,15 @@ public:
     // Last known state, for info and the status page.
     bool alive = false, simReady = false, registered = false, pinRejected = false;
     String simState = "unknown", model, revision, op, tech;
+    String imei, iccid, smsc;           // read once (IMEI at set-up, the others when the SIM is ready)
     int csq = 99;
+    // Serving LTE cell (AT+CPSI?), when on LTE: band "EUTRAN-BAND20" → 20; RSRP/RSRQ/RSSI in tenths of dB(m).
+    struct Lte {
+        bool valid = false;
+        String mccmnc, tac;
+        long cell = 0;
+        int pci = 0, band = 0, earfcn = 0, rsrq10 = 0, rsrp10 = 0, rssi10 = 0, sinr = 0;
+    } lte;
     int timeoutsInRow = 0;
 
     int rssiDbm() const { return csq == 99 ? 0 : -113 + 2 * csq; }
@@ -34,4 +42,5 @@ private:
     bool cdsPending_ = false;
     bool handleUrc(const String& line);
     bool readLine(String& out, uint32_t until);
+    void readCpsi();
 };

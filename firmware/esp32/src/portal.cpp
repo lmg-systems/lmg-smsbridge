@@ -1,182 +1,354 @@
 // Configuration portal (§5): the board's own Wi-Fi network "LG-smsBridge-XXXX" with a page at
-// http://192.168.4.1/ to choose the Wi-Fi network, the server address, and pair with a code.
+// http://192.168.4.1/ laid out like a phone (portal/index.html, built into portal_page.h). The page
+// reads and changes the device through /api/… (JSON answers, form-encoded requests).
+#include <ArduinoJson.h>
 #include <DNSServer.h>
 #include <WebServer.h>
 #include <WiFi.h>
+#include <algorithm>
 #include "app.h"
+#include "board.h"
 #include "config.h"
+#include "portal_page.h"
 #include "reports.h"
+#include "smslog.h"
 
 static WebServer web(80);
 static DNSServer dns;
 static bool open_ = false, routes_ = false;
-static uint32_t openedAt = 0, closeAt = 0;
+static uint32_t closeAt = 0, lastUse = 0;
 static String why_;
+static const uint32_t IDLE_CLOSE_MS = 15UL * 60 * 1000;
+static const char* REALM = "LG-smsBridge device";
 
-static String esc(const String& s) {
-    String o;
-    for (char c : s) {
-        if (c == '&') o += "&amp;";
-        else if (c == '<') o += "&lt;";
-        else if (c == '>') o += "&gt;";
-        else if (c == '"') o += "&quot;";
-        else o += c;
+static String apName() { return "LG-smsBridge-" + deviceKey.substring(deviceKey.length() - 4); }
+
+static void sendJson(JsonDocument& d) {
+    String out;
+    serializeJson(d, out);
+    web.sendHeader("Cache-Control", "no-store");
+    web.send(200, "application/json", out);
+}
+
+static void reply(bool ok, const String& msg) {
+    JsonDocument d;
+    d["ok"] = ok;
+    d["msg"] = msg;
+    sendJson(d);
+}
+
+static String arg(const char* name) {
+    String v = web.arg(name);
+    v.trim();
+    return v;
+}
+
+static uint32_t secondsSince(uint32_t t) { return (millis() - t) / 1000; }
+
+// From the set-up Wi-Fi (192.168.4.x) the page needs no password: joining that network already took the
+// portal password (WPA2). From any other network (the home network, through the board's own address) the
+// browser asks for it (HTTP digest: user "admin", the portal password), so a neighbour on the same
+// network cannot open it.
+static bool fromSetupWifi() {
+    IPAddress c = web.client().remoteIP(), own = WiFi.localIP();
+    bool apNet = c[0] == 192 && c[1] == 168 && c[2] == 4;
+    bool homeIsSame = own[0] == 192 && own[1] == 168 && own[2] == 4;  // a home network on 192.168.4.x too
+    return apNet && !homeIsSame;
+}
+
+static bool allowed() {
+    if (fromSetupWifi() || web.authenticate("admin", cfg.portalPass.c_str())) return true;
+    web.requestAuthentication(DIGEST_AUTH, REALM, "The set-up page needs the portal password (user admin).");
+    return false;
+}
+
+// While the device works (paired, on Wi-Fi, not stopped), the portal closes after 15 minutes without use;
+// while it still needs settings it stays open.
+static bool idleCloses() {
+    return !cfg.token.isEmpty() && !app.stopped && WiFi.status() == WL_CONNECTED && why_ != "not set up";
+}
+
+// Every route goes through here: the password check, and what counts as use. The page's own refresh
+// every 5 s is not use, unless the person touched the page since the last one (?active=1).
+static void on(const char* path, HTTPMethod method, std::function<void()> fn) {
+    web.on(path, method, [path, method, fn] {
+        if (!allowed()) return;
+        if (method == HTTP_POST || strcmp(path, "/") == 0 || web.hasArg("active")) lastUse = millis();
+        fn();
+    });
+}
+
+// ---------------------------------------------------------------- reading
+
+static void onState() {
+    JsonDocument d;
+    JsonObject dev = d["device"].to<JsonObject>();
+    dev["name"] = cfg.name;
+    dev["key"] = deviceKey;
+    dev["fw"] = FW_VERSION;
+    dev["board"] = BOARD_NAME;
+    dev["uptime"] = millis() / 1000;
+    dev["heap"] = ESP.getFreeHeap();
+    dev["reset"] = app.resetReason;
+    dev["ap"] = apName();
+    dev["closesIn"] = closeAt ? (int32_t)(closeAt - millis()) / 1000
+                    : idleCloses() ? (int32_t)(IDLE_CLOSE_MS - (millis() - lastUse)) / 1000 : 0;
+    dev["closeKind"] = closeAt ? "timer" : idleCloses() ? "idle" : "";
+    dev["viaHome"] = !fromSetupWifi();
+
+    JsonObject ph = d["phone"].to<JsonObject>();
+    ph["sim"] = modem.simState;
+    ph["iccid"] = modem.iccid;
+    ph["imei"] = modem.imei;
+    ph["smsc"] = modem.smsc;
+    ph["pinSet"] = !cfg.simPin.isEmpty();
+    ph["pinRejected"] = modem.pinRejected;
+    ph["op"] = modem.op;
+    ph["tech"] = modem.tech;
+    ph["registered"] = modem.registered;
+    ph["dbm"] = modem.rssiDbm();
+    ph["level"] = modem.level();
+    ph["model"] = modem.model;
+    ph["revision"] = modem.revision;
+    if (modem.lte.valid && modem.tech == "LTE") {
+        JsonObject l = ph["lte"].to<JsonObject>();
+        l["mccmnc"] = modem.lte.mccmnc;
+        l["band"] = modem.lte.band;
+        l["earfcn"] = modem.lte.earfcn;
+        l["rsrp"] = modem.lte.rsrp10 / 10.0;
+        l["rsrq"] = modem.lte.rsrq10 / 10.0;
+        l["rssi"] = modem.lte.rssi10 / 10.0;
+        l["sinr"] = modem.lte.sinr;
+        l["cell"] = modem.lte.cell;
+        l["pci"] = modem.lte.pci;
+        l["tac"] = modem.lte.tac;
     }
-    return o;
+
+    JsonObject w = d["wifi"].to<JsonObject>();
+    bool up = WiFi.status() == WL_CONNECTED;
+    w["connected"] = up;
+    w["ssid"] = up ? WiFi.SSID() : String("");
+    w["rssi"] = up ? WiFi.RSSI() : 0;
+    w["ip"] = up ? WiFi.localIP().toString() : String("");
+    w["host"] = WiFi.getHostname();
+    w["mac"] = WiFi.macAddress();
+    JsonArray nets = w["nets"].to<JsonArray>();
+    for (auto& n : cfg.nets) {
+        JsonObject o = nets.add<JsonObject>();
+        o["ssid"] = n.ssid;
+        o["open"] = n.pass.isEmpty();
+    }
+
+    JsonObject s = d["server"].to<JsonObject>();
+    s["url"] = cfg.server;
+    s["state"] = app.serverState;
+    s["paired"] = !cfg.token.isEmpty();
+    s["alias"] = cfg.alias;
+    s["contact"] = app.lastContact ? (long)secondsSince(app.lastContact) : -1L;
+    s["reports"] = reports::pending().size();
+    s["inbound"] = app.inbound;
+    s["sent"] = app.sentToday;
+    s["error"] = app.lastError;
+    s["stopped"] = app.stopped;
+    s["paused"] = cfg.paused;
+    sendJson(d);
 }
 
-static String ago(uint32_t t) {
-    if (!t) return "never";
-    uint32_t s = (millis() - t) / 1000;
-    if (s < 120) return String(s) + " s ago";
-    if (s < 7200) return String(s / 60) + " min ago";
-    return String(s / 3600) + " h ago";
+static void onSms() {
+    JsonDocument d;
+    JsonArray a = d["items"].to<JsonArray>();
+    for (auto& it : smslog::items()) {
+        JsonObject o = a.add<JsonObject>();
+        o["out"] = it.out;
+        o["num"] = it.number;
+        o["text"] = it.text;
+        o["st"] = it.status;
+        o["age"] = secondsSince(it.at);
+    }
+    sendJson(d);
 }
 
-static const char* CSS =
-    "body{font:16px system-ui,sans-serif;margin:0;background:#f4f5f2;color:#1b1f1c}"
-    "main{max-width:560px;margin:auto;padding:16px}h1{font-size:20px;margin:8px 0 4px}"
-    "h2{font-size:16px;margin:0 0 10px}section{background:#fff;border-radius:10px;padding:14px;margin:12px 0;"
-    "box-shadow:0 1px 2px #0002}label{display:block;font-size:14px;margin:10px 0 4px;color:#444}"
-    "input,select{width:100%;box-sizing:border-box;padding:10px;font-size:16px;border:1px solid #bbb;border-radius:6px}"
-    "button{margin-top:14px;padding:11px 16px;font-size:16px;border:0;border-radius:6px;background:#111;"
-    "color:#7fd47f;border-bottom:4px solid #146C3A}button.plain{background:#fff;color:#111;border:1px solid #999}"
-    "table{width:100%;border-collapse:collapse;font-size:14px}td{padding:4px 0;vertical-align:top}"
-    "td:first-child{color:#666;width:40%}.msg{padding:10px;border-radius:6px;margin:12px 0}"
-    ".ok{background:#e3f4e6}.bad{background:#fbe4e2}small{color:#666}";
-
-static String page(const String& body) {
-    return "<!doctype html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width,"
-           "initial-scale=1'><title>LG-smsBridge ESP32</title><style>" + String(CSS) + "</style></head><body><main>"
-           "<h1>LG-smsBridge ESP32</h1><small>" + esc(deviceKey) + " · firmware " FW_VERSION "</small>" + body +
-           "</main></body></html>";
-}
-
-static String statusTable() {
-    String t = "<table>";
-    auto row = [&](const char* k, const String& v) { t += "<tr><td>" + String(k) + "</td><td>" + esc(v) + "</td></tr>"; };
-    row("Server", cfg.server.isEmpty() ? String("not set") : cfg.server);
-    row("State", app.serverState + (app.stopped ? " (stopped: needs new settings)" : ""));
-    row("Name", cfg.name + (cfg.alias.isEmpty() ? String("") : " (alias " + cfg.alias + ")"));
-    row("Wi-Fi", WiFi.status() == WL_CONNECTED ? cfg.wifiSsid + ", " + String(WiFi.RSSI()) + " dBm, " +
-                                                     WiFi.localIP().toString()
-                                               : (cfg.wifiSsid.isEmpty() ? String("not set") : cfg.wifiSsid + ", not connected"));
-    row("Modem", modem.model + " " + modem.revision);
-    row("SIM", modem.simState);
-    row("Mobile network", modem.registered ? modem.tech + " " + modem.op + ", " + String(modem.rssiDbm()) + " dBm"
-                                           : String("not registered"));
-    row("Last contact", ago(app.lastContact));
-    row("Waiting reports", String(reports::pending().size()));
-    row("SMS since start", String(app.sentToday));
-    if (!app.lastError.isEmpty()) row("Last error", app.lastError);
-    return t + "</table>";
-}
-
-static void showHome(const String& note = "", bool good = true) {
-    String b;
-    if (!note.isEmpty()) b += "<div class='msg " + String(good ? "ok" : "bad") + "'>" + esc(note) + "</div>";
-    b += "<section><h2>Status</h2>" + statusTable() + "</section>";
-
+static void onScan() {
+    JsonDocument d;
     int n = WiFi.scanComplete();
-    if (n == WIFI_SCAN_FAILED) { WiFi.scanNetworks(true); n = 0; }
-    String opts;
-    for (int i = 0; i < n; i++) {
+    if (n == WIFI_SCAN_FAILED) WiFi.scanNetworks(true);
+    d["busy"] = n < 0;
+    JsonArray a = d["nets"].to<JsonArray>();
+    std::vector<int> order;
+    for (int i = 0; i < n; i++) order.push_back(i);
+    std::sort(order.begin(), order.end(), [](int x, int y) { return WiFi.RSSI(x) > WiFi.RSSI(y); });
+    String seen = "\n";
+    for (int i : order) {
         String s = WiFi.SSID(i);
-        if (s.isEmpty() || opts.indexOf(">" + esc(s) + "<") >= 0) continue;
-        opts += "<option" + String(s == cfg.wifiSsid ? " selected" : "") + ">" + esc(s) + "</option>";
+        if (s.isEmpty() || seen.indexOf("\n" + s + "\n") >= 0 || a.size() >= 15) continue;
+        seen += s + "\n";
+        JsonObject o = a.add<JsonObject>();
+        o["ssid"] = s;
+        o["rssi"] = WiFi.RSSI(i);
+        o["open"] = WiFi.encryptionType(i) == WIFI_AUTH_OPEN;
     }
-    if (n > 0) WiFi.scanDelete(), WiFi.scanNetworks(true);  // fresh list next time
-
-    b += "<section><h2>Set up</h2><form method=post action=/save>"
-         "<label>Wi-Fi network</label><input name=ssid list=nets value=\"" + esc(cfg.wifiSsid) +
-         "\" autocomplete=off required><datalist id=nets>" + opts + "</datalist>"
-         "<label>Wi-Fi password" + String(cfg.wifiPass.isEmpty() ? "" : " (leave empty to keep it)") +
-         "</label><input name=pass type=password autocomplete=off>"
-         "<label>Server address</label><input name=server type=url placeholder='https://example.com/lg-smsbridge' value=\"" +
-         esc(cfg.server) + "\" required>"
-         "<label>Pairing code <small>(server dashboard: Pair a phone)</small></label>"
-         "<input name=code placeholder='XXXX-XXXX' autocomplete=off autocapitalize=characters>"
-         "<label>Name of this device</label><input name=name value=\"" + esc(cfg.name) + "\" maxlength=60>"
-         "<label>SIM PIN <small>(only if the card asks for one)</small></label>"
-         "<input name=pin type=password inputmode=numeric autocomplete=off placeholder='" +
-         String(cfg.simPin.isEmpty() ? "none" : "kept") + "'>"
-         "<button>Save" + String(cfg.token.isEmpty() ? " and pair" : "") + "</button></form>"
-         "<small>With a pairing code the device pairs at once. Without one, the settings are saved and the "
-         "device keeps its pairing.</small></section>";
-
-    b += "<section><h2>This page</h2><form method=post action=/portal>"
-         "<label>New password for the set-up Wi-Fi <small>(at least 8 characters)</small></label>"
-         "<input name=pp type=password minlength=8 autocomplete=off><button class=plain>Change password</button></form>"
-         "<form method=post action=/close><button class=plain>Close the set-up Wi-Fi</button></form></section>";
-    b += "<section><h2>Device</h2><form method=post action=/restart><button class=plain>Restart</button></form>"
-         "<form method=post action=/unpair onsubmit=\"return confirm('Forget the pairing with the server?')\">"
-         "<button class=plain>Unpair</button></form></section>";
-    web.send(200, "text/html; charset=utf-8", page(b));
+    sendJson(d);
 }
 
-static void onSave() {
-    String ssid = web.arg("ssid"), pass = web.arg("pass"), server = web.arg("server"), code = web.arg("code");
-    String name = web.arg("name"), pin = web.arg("pin");
-    ssid.trim(); server.trim(); code.trim(); name.trim(); pin.trim();
+// ---------------------------------------------------------------- changing
+
+static void onName() {
+    String name = arg("name");
+    if (name.isEmpty()) return reply(false, "Give the device a name.");
+    cfg.name = name.substring(0, 60);
+    cfg.save();
+    app.needHello = true;  // tells the server
+    reply(true, "Name saved.");
+}
+
+static void onPortalPass() {
+    String p = web.arg("pp");
+    if (p.length() < 8 || p.length() > 63) return reply(false, "The password needs 8 to 63 characters.");
+    cfg.portalPass = p;
+    cfg.save();
+    reply(true, "Saved. It applies the next time the set-up Wi-Fi opens.");
+}
+
+static void onPin() {
+    String pin = arg("pin");
+    if (pin.length() < 4 || pin.length() > 8) return reply(false, "A SIM PIN has 4 to 8 digits.");
+    for (char c : pin) {
+        if (!isDigit(c)) return reply(false, "A SIM PIN has digits only.");
+    }
+    cfg.simPin = pin;
+    cfg.save();
+    modem.pinRejected = false;
+    modem.simReady = false;  // the main loop sets the modem up again with the new PIN
+    reply(true, "PIN saved. The device tries it within 15 s.");
+}
+
+static void onWifiAdd() {
+    String ssid = arg("ssid"), pass = web.arg("pass");
+    if (ssid.isEmpty() || ssid.length() > 32) return reply(false, "Give the network's name (up to 32 characters).");
+    if (!pass.isEmpty() && (pass.length() < 8 || pass.length() > 63)) {
+        return reply(false, "A Wi-Fi password has 8 to 63 characters.");
+    }
+    for (auto& n : cfg.nets) {
+        if (n.ssid == ssid) {
+            if (!pass.isEmpty()) n.pass = pass;
+            cfg.save();
+            wifiChanged();
+            return reply(true, pass.isEmpty() ? "\"" + ssid + "\" is already saved." : "Password of \"" + ssid + "\" changed.");
+        }
+    }
+    if (cfg.nets.size() >= MAX_WIFI) return reply(false, "Up to 5 networks: forget one first.");
+    cfg.nets.push_back({ssid, pass});
+    cfg.save();
+    wifiChanged();
+    reply(true, "\"" + ssid + "\" saved.");
+}
+
+static int indexArg() {
+    String i = arg("i");
+    int n = i.toInt();
+    return i.isEmpty() || n < 0 || n >= (int)cfg.nets.size() ? -1 : n;
+}
+
+static void onWifiDel() {
+    int i = indexArg();
+    if (i < 0) return reply(false, "No such network.");
+    String ssid = cfg.nets[i].ssid;
+    cfg.nets.erase(cfg.nets.begin() + i);
+    if (cfg.wifiLast == i) cfg.wifiLast = 0;
+    else if (cfg.wifiLast > i) cfg.wifiLast--;
+    cfg.save();
+    wifiChanged();
+    reply(true, "\"" + ssid + "\" forgotten.");
+}
+
+static void onWifiUp() {
+    int i = indexArg();
+    if (i <= 0) return reply(false, "No such network.");
+    std::swap(cfg.nets[i - 1], cfg.nets[i]);
+    if (cfg.wifiLast == i) cfg.wifiLast = i - 1;
+    else if (cfg.wifiLast == i - 1) cfg.wifiLast = i;
+    cfg.save();
+    reply(true, "Order saved.");
+}
+
+static void onPair() {
+    String server = arg("server"), code = arg("code");
     while (server.endsWith("/")) server.remove(server.length() - 1);
     String bad = checkServerAddress(server);
-    if (ssid.isEmpty()) return showHome("Choose a Wi-Fi network.", false);
-    if (!bad.isEmpty()) return showHome("Server address: " + bad, false);
-    bool wifiChanged = ssid != cfg.wifiSsid || (!pass.isEmpty() && pass != cfg.wifiPass);
-    bool nameChanged = !name.isEmpty() && name != cfg.name;
-    bool serverChanged = server != cfg.server;
-    cfg.wifiSsid = ssid;
-    if (!pass.isEmpty()) cfg.wifiPass = pass;
+    if (!bad.isEmpty()) return reply(false, "Server address: " + bad);
+    bool changed = server != cfg.server;
     cfg.server = server;
-    if (!name.isEmpty()) cfg.name = name.substring(0, 60);
-    if (!pin.isEmpty()) { cfg.simPin = pin; modem.pinRejected = false; }
     cfg.save();
-    if (wifiChanged) {
-        WiFi.disconnect();
-        WiFi.begin(cfg.wifiSsid.c_str(), cfg.wifiPass.c_str());
-    }
     if (!code.isEmpty()) {
         bool ok;
         String r = pairNow(code, ok);
         if (ok && why_ == "not set up") closeAt = millis() + 5UL * 60 * 1000;
-        return showHome(r, ok);
-    }
-    if (serverChanged && !cfg.token.isEmpty()) {
-        return showHome("Saved. The server address changed: a token from another server will be refused; "
-                        "pair again with a code if needed.", true);
+        return reply(ok, r);
     }
     app.stopped = false;
-    if (nameChanged) app.needHello = true;
-    showHome(cfg.token.isEmpty() ? "Saved. Enter a pairing code to connect this device to the server." : "Saved.",
-             !cfg.token.isEmpty());
+    if (changed && !cfg.token.isEmpty()) {
+        return reply(true, "Address saved. A token from another server is refused: pair again with a code if needed.");
+    }
+    reply(!cfg.token.isEmpty(), cfg.token.isEmpty() ? "Address saved. Enter a pairing code to pair." : "Address saved.");
+}
+
+static void onPause() {
+    bool on = arg("on") == "1";
+    if (on != cfg.paused) {
+        cfg.paused = on;
+        cfg.save();
+        app.needHello = true;  // tells the server at once
+        if (!on && app.serverState == "paused") app.serverState = "connected";
+        Serial.println(on ? "[portal] sending paused" : "[portal] sending resumed");
+    }
+    reply(true, on ? "Paused: no messages are taken until you resume. Reports and received SMS still go to the server."
+                   : "Resumed: the device takes messages again.");
+}
+
+static void onUnpair() {
+    cfg.token = "";
+    cfg.alias = "";
+    cfg.save();
+    app.serverState = "not paired";
+    reply(true, "Unpaired. Enter a pairing code to pair again.");
 }
 
 static void routes() {
-    web.on("/", HTTP_GET, [] { showHome(); });
-    web.on("/save", HTTP_POST, onSave);
-    web.on("/portal", HTTP_POST, [] {
-        String p = web.arg("pp");
-        if (p.length() < 8) return showHome("The password needs at least 8 characters.", false);
-        cfg.portalPass = p;
-        cfg.save();
-        showHome("Saved. It applies the next time the set-up Wi-Fi opens.", true);
+    on("/", HTTP_GET, [] {
+        web.sendHeader("Content-Encoding", "gzip");
+        web.sendHeader("Cache-Control", "no-store");
+        web.send_P(200, "text/html; charset=utf-8", (const char*)PORTAL_GZ, PORTAL_GZ_LEN);
     });
-    web.on("/close", HTTP_POST, [] {
-        web.send(200, "text/html; charset=utf-8", page("<div class='msg ok'>The set-up Wi-Fi closes now. Hold the "
-                                                       "BOOT button 5 seconds to open it again.</div>"));
+    on("/api/state", HTTP_GET, onState);
+    on("/api/sms", HTTP_GET, onSms);
+    on("/api/scan", HTTP_GET, onScan);
+    on("/api/scan", HTTP_POST, [] {
+        WiFi.scanDelete();
+        WiFi.scanNetworks(true);
+        reply(true, "Searching…");
+    });
+    on("/api/name", HTTP_POST, onName);
+    on("/api/portalpass", HTTP_POST, onPortalPass);
+    on("/api/pin", HTTP_POST, onPin);
+    on("/api/wifi/add", HTTP_POST, onWifiAdd);
+    on("/api/wifi/del", HTTP_POST, onWifiDel);
+    on("/api/wifi/up", HTTP_POST, onWifiUp);
+    on("/api/pair", HTTP_POST, onPair);
+    on("/api/unpair", HTTP_POST, onUnpair);
+    on("/api/pause", HTTP_POST, onPause);
+    on("/api/close", HTTP_POST, [] {
+        reply(true, "The set-up Wi-Fi closes now. Hold the BOOT button 5 s to open it again.");
         closeAt = millis() + 2000;
     });
-    web.on("/restart", HTTP_POST, [] {
-        web.send(200, "text/html; charset=utf-8", page("<div class='msg ok'>Restarting…</div>"));
+    on("/api/restart", HTTP_POST, [] {
+        reply(true, "Restarting…");
         delay(500);
         ESP.restart();
     });
-    web.on("/unpair", HTTP_POST, [] {
-        cfg.token = "";
-        cfg.alias = "";
-        cfg.save();
-        app.serverState = "not paired";
-        showHome("Unpaired. Enter a pairing code to connect again.", true);
+    on("/api/reset", HTTP_POST, [] {
+        reply(true, "Settings erased. Restarting…");
+        delay(500);
+        factoryReset();
     });
     web.onNotFound([] {  // captive portal: every address leads to the page
         web.sendHeader("Location", "http://192.168.4.1/", true);
@@ -188,18 +360,17 @@ static void routes() {
 void portalOpen(const char* why) {
     if (open_) return;
     why_ = why;
-    String ssid = "LG-smsBridge-" + deviceKey.substring(deviceKey.length() - 4);
     WiFi.mode(WIFI_AP_STA);
     WiFi.softAPConfig(IPAddress(192, 168, 4, 1), IPAddress(192, 168, 4, 1), IPAddress(255, 255, 255, 0));
-    WiFi.softAP(ssid.c_str(), cfg.portalPass.c_str());
+    WiFi.softAP(apName().c_str(), cfg.portalPass.c_str());
     dns.start(53, "*", IPAddress(192, 168, 4, 1));
     if (!routes_) routes();
     web.begin();
     WiFi.scanNetworks(true);
     open_ = true;
-    openedAt = millis();
     closeAt = 0;
-    Serial.printf("[portal] open (%s): Wi-Fi %s, http://192.168.4.1/\n", why, ssid.c_str());
+    lastUse = millis();
+    Serial.printf("[portal] open (%s): Wi-Fi %s, http://192.168.4.1/\n", why, apName().c_str());
 }
 
 void portalClose() {
@@ -209,6 +380,7 @@ void portalClose() {
     WiFi.softAPdisconnect(true);
     WiFi.mode(WIFI_STA);
     open_ = false;
+    closeAt = 0;
     Serial.println("[portal] closed");
 }
 
@@ -219,6 +391,10 @@ void portalLoop() {
     dns.processNextRequest();
     web.handleClient();
     if (closeAt && (int32_t)(millis() - closeAt) >= 0) portalClose();
+    if (open_ && idleCloses() && millis() - lastUse > IDLE_CLOSE_MS) {
+        Serial.println("[portal] 15 minutes without use");
+        portalClose();
+    }
     // Opened because Wi-Fi was down: close once it is back and the device is paired.
     if (why_ == "no Wi-Fi for 10 minutes" && WiFi.status() == WL_CONNECTED && !cfg.token.isEmpty()) portalClose();
 }

@@ -1,6 +1,6 @@
 # ESP32 firmware — specification
 
-Status: **built** (`firmware/esp32/`) · version `esp32-0.2.0`
+Status: **built** (`firmware/esp32/`) · version `esp32-0.3.0`
 
 An ESP32 board with a 4G (LTE Cat-1) modem can replace the Android phone as an
 LG-smsBridge sending device. To the server it is just another phone: it speaks the
@@ -87,14 +87,43 @@ firmware/esp32/
     main.cpp                start-up, main loop
     board_tcall_a7670.h     pins, power-on sequence
     board_waveshare_s3.h
-    config.{h,cpp}          settings in NVS, configuration portal
+    config.{h,cpp}          settings in NVS
+    portal.cpp              configuration portal: access point, captive page, /api/… (JSON)
+    portal_page.h           the page, gzipped (generated from portal/index.html by embed_portal.py)
+    smslog.{h,cpp}          the last 30 SMS sent and received, in memory, for the portal
     api.{h,cpp}             device protocol (pair, hello, next, status)
     modem.{h,cpp}           AT layer, network registration, health
     sms_pdu.{h,cpp}         GSM 7-bit / UCS-2 encoding, splitting, PDU building/parsing
     reports.{h,cpp}         persistent queue of status reports
     led.{h,cpp}             status LED patterns
+  portal/index.html         the configuration page (HTML, CSS and JS in one file)
+  embed_portal.py           builds src/portal_page.h before each build
+  release.py                after each build: dist/ with one flashable image, manifest, flasher page
+  show_password.py          after upload: shows the set-up Wi-Fi name and factory password
+  flasher/index.html        browser flasher (ESP Web Tools), copied into dist/
   test/                     host-side unit tests for sms_pdu (PlatformIO native env)
 ```
+
+### 3.1 Flashing a board
+
+Each build writes `firmware/esp32/dist/` (not in git): `lg-smsbridge-esp32-<env>-<version>.bin`
+(bootloader, partition table, boot selector and firmware in one image, written at address
+0), `manifest-<env>.json` and the flasher page `index.html`. Three ways to flash:
+
+1. **From the source**, with PlatformIO: in `firmware/esp32`,
+   `pio run -e tcall_a7670 -t upload --upload-port /dev/cu.usbserial-XXXX`. At the end it
+   shows the board's set-up Wi-Fi name, factory password and device key, for its label.
+2. **With esptool only** (`pip install esptool`, no PlatformIO):
+   `esptool --chip esp32 -p /dev/cu.usbserial-XXXX -b 460800 write-flash 0x0 lg-smsbridge-esp32-tcall_a7670-0.3.0.bin`.
+   Add `erase-flash` first for a new board. The password is then on the serial console.
+3. **From the browser** (Chrome or Edge on a computer, nothing to install): open the
+   flasher page served over https:// or from localhost (`python3 -m http.server -d dist`,
+   then `http://localhost:8000/`), press *Install on the board*, then *Logs & console* →
+   *Reset device* to read the password. Published on an https site, anyone can flash a
+   board from it.
+
+A new board then makes its own device key, name `lg-smsbridge-xxxx` and factory password
+on first start; it is set up and paired on the portal (§5).
 
 ## 4. Identity and stored settings
 
@@ -106,13 +135,20 @@ Settings live in **NVS** (namespace `smsbridge`):
 
 | Key | Content |
 |---|---|
-| `wifi_ssid`, `wifi_pass` | Wi-Fi network (one; a second one optional, see §12) |
+| `wifi_n`, `ws0`…`ws4`, `wp0`…`wp4` | up to 5 Wi-Fi networks (name, password), in the order chosen on the page |
+| `wifi_last` | index of the network that worked last (tried first) |
 | `server` | base address, e.g. `https://sms.example.pt` or `https://example.pt/lg-smsbridge` (no trailing slash) |
 | `token` | device token from pairing (secret) |
-| `name` | name of this device, shown on the server (default `ESP32 <last 4 of key>`) |
+| `name` | name of this device, shown on the server (default `lg-smsbridge-<last 4 of key>`, like the host name) |
 | `portal_pass` | password of the configuration page (generated on first start, see §5) |
 | `sim_pin` | optional SIM PIN, if the card keeps one |
+| `paused` | sending paused from the portal (§5) |
+| `factory`/`portal_pass` | the factory portal password, in its own namespace: kept by a factory reset (§5) |
 | `reports` | pending status reports (see §7) |
+
+Before 0.3.0 the board kept one network in `wifi_ssid`/`wifi_pass` and the default name
+was `ESP32 <last 4>`: 0.3.0 moves the network into the list and renames a board that still
+has the old default name.
 
 NVS encryption is enabled when the board's flash encryption is on (optional, §10).
 
@@ -121,31 +157,68 @@ NVS encryption is enabled when the board's flash encryption is on (optional, §1
 **When it opens**
 
 - On first start (no Wi-Fi or no token stored).
-- When the **BOOT button is held for 5 seconds** while running.
-- When Wi-Fi cannot connect for 10 minutes in a row (it keeps retrying the saved network
+- When the **BOOT button is held for 5 seconds** while running (it closes again after 15
+  minutes without use, or with "Close the set-up Wi-Fi").
+- When Wi-Fi cannot connect for 10 minutes in a row (it keeps retrying the saved networks
   in the background, and the portal closes once Wi-Fi is back).
+
+The board tries the saved networks in turn, 15 s each, starting with the one that worked
+last; that order also covers hidden networks.
 
 **How**
 
 - The board starts a Wi-Fi access point `LG-smsBridge-XXXX` (last 4 of the device key),
   WPA2 with the `portal_pass`, and a captive page at `http://192.168.4.1/`.
-- `portal_pass` is generated on first start (10 characters) and printed on the serial
-  console; it can be changed on the page. Holding BOOT for 15 seconds does a **factory
-  reset**: erases all settings, including the token, and generates a new `portal_pass`.
+- The **factory password** is generated once, on the first start after flashing (10
+  characters), and kept in its own NVS namespace `factory`, which a factory reset does not
+  erase (a board flashed before 0.3.0 keeps the password it had). It is printed on the serial
+  console at every start and shown at the end of flashing (`show_password.py`), to write on
+  a label on the board. Only erasing the whole flash makes a new one. It is not derived
+  from the MAC or the key: the code is public and the board broadcasts its MAC.
+- `portal_pass` starts as the factory password and can be changed on the page. Holding
+  BOOT for 15 seconds does a **factory reset**: erases all settings, including the token,
+  and the portal password goes back to the factory one.
+- On the home network the board also answers as **`http://lg-smsbridge-xxxx.local/`**
+  (mDNS) while the portal is open; its address is also in the router's list (host name
+  `lg-smsbridge-xxxx`), on the Wi-Fi tab and in `info` on the server's dashboard.
 
-**The page** (plain HTML, English, works on a phone):
+**The page** (English, one HTML file of about 10 KB gzipped, no outside resources) is laid
+out like a phone, in the LG-smsBridge colours: a **status bar** at the top (the browser's
+clock, operator, signal bars, LTE/3G/2G, Wi-Fi strength, a dot for the server state:
+green connected, amber waiting, red problem) and **five tabs** at the bottom. On a computer
+it is drawn inside a phone frame; on a phone it fills the screen. It refreshes every 5 s.
 
-1. **Wi-Fi**: list of networks found, password.
-2. **Server address** and **pairing code** (`XXXX-XXXX`, created on the server under
-   Phones → Pair a phone) and **name of this device**.
-3. **Pair**: the board joins the Wi-Fi, calls `POST /device/v1/pair`, stores the token
-   and shows the result ("Paired as … — alias … on the server") or the server's error
-   (wrong code, expired code, address redirects to https://…, cannot reach server).
-4. **Status** (read-only): device key, firmware version, modem revision, operator,
-   signal, SIM state, last contact with the server, last error, pending reports.
-5. **Unpair** (forgets the token) and **Restart**.
+| Tab | Shows | Changes |
+|---|---|---|
+| **Device** | name, device key, firmware, board, time running, free memory, last restart reason, set-up Wi-Fi name and when it closes | name (sends `hello` at once), set-up Wi-Fi password, close the set-up Wi-Fi, restart, factory reset |
+| **Phone** | operator, registered, technology, signal (dBm, 0–4); on LTE: MCC-MNC, band, EARFCN, RSRP, RSRQ, SINR, cell (`AT+CPSI?`); SIM state, ICCID, SMS centre, PIN saved / refused; modem model, revision, IMEI | SIM PIN (tried within 15 s; a refused PIN is never tried again) |
+| **Wi-Fi** | the network in use, signal, IP, host name, MAC; saved networks (up to 5) | add a network (from the list found nearby or typed, for hidden ones), change its password, forget, move up |
+| **Server** (LG-smsBridge; the tab's icon is the brand mark) | server address, state, paired (name, alias), last contact, reports waiting, received-SMS forwarding, SMS sent since start, last problem | **pause / resume sending** (below); server address and pairing code (`XXXX-XXXX`, server dashboard → Pair a phone): pairs at once and shows the result or the server's error; unpair |
+| **SMS** | the last 30 SMS sent and received since the device started (number, text, time, status: sent / delivered / undelivered / failed, received / forwarded / dropped) | — |
 
-Changing the name later on the page sends `hello` at once.
+**Access and closing.** While the portal is open the page answers on the set-up Wi-Fi
+(`192.168.4.1`) and also on the board's own address on the home network. On the set-up
+Wi-Fi it needs no further password (joining took the portal password). From any other
+network the browser asks for it (HTTP digest, user `admin`, password = `portal_pass`), so
+others on the same network cannot open it. While the device works (paired, on Wi-Fi, not
+stopped) the portal closes after **15 minutes without use**: a page load, any change, or
+the page's 5-second refresh after the person touched the page counts as use; a hidden
+browser tab does not refresh. While the device still needs settings, it stays open.
+
+**Pause** (as in the Android app): the device stops asking for messages (`next`) and
+keeps in touch with `hello` `{"paused": true}` every minute, so the server shows it as
+paused and leaves its queue to other phones; delivery reports and received SMS still go to
+the server. It is kept across restarts (`paused` in NVS) until resumed on the page.
+
+The SMS list is kept **in memory only** (lost on restart): it holds personal data, and the
+server keeps the full history. The page never shows the token, the Wi-Fi passwords or the
+SIM PIN.
+
+The page talks to the board through `/api/…`: `GET /api/state`, `/api/sms`, `/api/scan`
+(JSON) and `POST` (form-encoded, answer `{"ok", "msg"}`) to `/api/name`, `/api/portalpass`,
+`/api/pin`, `/api/wifi/add|del|up`, `/api/pair`, `/api/unpair`, `/api/pause` (`on=1|0`), `/api/close`,
+`/api/restart`, `/api/reset`, `/api/scan`. Every other address redirects to the page
+(captive portal).
 
 ## 6. Main loop (same behaviour as the Android app)
 
@@ -169,8 +242,9 @@ loop:
   waits and applies the client's choice instead of handing the message to another device.
 
 - `info` (≤ 255 characters), for the dashboard:
-  `LTE <operator>, RSSI -71 dBm, Wi-Fi -58 dBm, up 3 d 4 h, A7670E-FASE` (operator from
-  `AT+COPS?`, access technology, `AT+CSQ`, Wi-Fi RSSI, uptime, modem revision).
+  `LTE <operator>, RSSI -71 dBm, Wi-Fi -58 dBm, IP 10.0.0.20, up 3 d 4 h, A7670E-FASE`
+  (operator from `AT+COPS?`, access technology, `AT+CSQ`, Wi-Fi RSSI, the board's address on
+  the home network, uptime, modem revision).
 - `app_version`: `esp32-<firmware version>`.
 - **Before asking for work**, the modem must be registered (`AT+CREG?` / `AT+CEREG?` =
   1 or 5) and the SIM ready. If not, the board does **not** call `next`, so it never takes
@@ -313,7 +387,9 @@ Replies and other SMS sent to the board's SIM go to the server as the Android ap
 ## 10. Security
 
 - Token and Wi-Fi password only in NVS; never printed on the serial console (masked).
-- Configuration portal behind WPA2 with `portal_pass`; it never shows the token.
+- Configuration portal behind WPA2 with `portal_pass`, and behind HTTP digest (user
+  `admin`, `portal_pass`) from any other network; it closes after 15 minutes without use
+  while the device works; it never shows the token, the Wi-Fi passwords or the SIM PIN.
 - Optional, for production units: flash encryption + NVS encryption, and secure boot.
 - Firmware updates (§12) only from HTTPS, image checked (signature) before switching.
 
@@ -347,7 +423,6 @@ parsing.
   reach the server within 5 minutes.
 - **Cellular data fallback**: use the modem's own LTE data connection when Wi-Fi is down
   (costs mobile data; off by default).
-- **Second Wi-Fi network**.
 
 ## 13. Open points
 

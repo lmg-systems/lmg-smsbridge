@@ -11,8 +11,18 @@ static Preferences prefs;
 
 void Config::load() {
     prefs.begin("smsbridge", true);
-    wifiSsid = prefs.getString("wifi_ssid", "");
-    wifiPass = prefs.getString("wifi_pass", "");
+    nets.clear();
+    int n = prefs.getUChar("wifi_n", 255);
+    if (n == 255) {  // before 0.3.0: one network
+        String ssid = prefs.getString("wifi_ssid", "");
+        if (!ssid.isEmpty()) nets.push_back({ssid, prefs.getString("wifi_pass", "")});
+    } else {
+        for (int i = 0; i < n && i < (int)MAX_WIFI; i++) {
+            String ssid = prefs.getString(("ws" + String(i)).c_str(), "");
+            if (!ssid.isEmpty()) nets.push_back({ssid, prefs.getString(("wp" + String(i)).c_str(), "")});
+        }
+    }
+    wifiLast = prefs.getUChar("wifi_last", 0);
     server = prefs.getString("server", "");
     token = prefs.getString("token", "");
     name = prefs.getString("name", "");
@@ -20,13 +30,26 @@ void Config::load() {
     simPin = prefs.getString("sim_pin", "");
     alias = prefs.getString("alias", "");
     smsRef = prefs.getInt("sms_ref", 0);
+    paused = prefs.getBool("paused", false);
     prefs.end();
 }
 
 void Config::save() {
     prefs.begin("smsbridge", false);
-    prefs.putString("wifi_ssid", wifiSsid);
-    prefs.putString("wifi_pass", wifiPass);
+    prefs.putUChar("wifi_n", (uint8_t)nets.size());
+    for (size_t i = 0; i < MAX_WIFI; i++) {
+        String ks = "ws" + String(i), kp = "wp" + String(i);
+        if (i < nets.size()) {
+            prefs.putString(ks.c_str(), nets[i].ssid);
+            prefs.putString(kp.c_str(), nets[i].pass);
+        } else if (prefs.isKey(ks.c_str())) {
+            prefs.remove(ks.c_str());
+            prefs.remove(kp.c_str());
+        }
+    }
+    prefs.putUChar("wifi_last", (uint8_t)wifiLast);
+    if (prefs.isKey("wifi_ssid")) prefs.remove("wifi_ssid");
+    if (prefs.isKey("wifi_pass")) prefs.remove("wifi_pass");
     prefs.putString("server", server);
     prefs.putString("token", token);
     prefs.putString("name", name);
@@ -34,7 +57,22 @@ void Config::save() {
     prefs.putString("sim_pin", simPin);
     prefs.putString("alias", alias);
     prefs.putInt("sms_ref", smsRef);
+    prefs.putBool("paused", paused);
     prefs.end();
+}
+
+// Made on the first start after flashing (or, on a board flashed before 0.3.0, taken from the
+// password it already had) and kept in its own namespace, which a factory reset does not erase:
+// a label with it stays valid. Only erasing the whole flash makes a new one.
+String Config::factoryPass() {
+    prefs.begin("factory", false);
+    String p = prefs.getString("portal_pass", "");
+    if (p.isEmpty()) {
+        p = portalPass.isEmpty() ? randomPassword(10) : portalPass;
+        prefs.putString("portal_pass", p);
+    }
+    prefs.end();
+    return p;
 }
 
 void Config::factoryReset() {

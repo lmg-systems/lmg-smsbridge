@@ -9,7 +9,9 @@ struct AppState {
     uint32_t lastContact = 0;  // millis() of the last answer from the server (0 = none)
     bool stopped = false;      // waiting for new settings (token refused, http refused, redirect elsewhere)
     bool needHello = true;
+    bool inbound = true;       // the server forwards received SMS for this device
     uint32_t sentToday = 0;
+    String resetReason;        // why the board last restarted, if not a normal power-on
 };
 
 extern AppState app;
@@ -17,7 +19,9 @@ extern Modem modem;
 
 void service();                        // one pass of background work: watchdog, modem, portal, button
 void waitMs(uint32_t ms);              // waits while doing background work; a delivery report ends it early
-bool connectWifi(uint32_t timeoutMs);  // joins the saved network (used by pairing)
+bool connectWifi(uint32_t timeoutMs);  // joins one of the saved networks (used by pairing)
+void wifiChanged();
+void factoryReset();                   // erases every setting and restarts                    // the list of networks changed: start again from the first
 bool clockSet();
 String pairNow(const String& code, bool& ok);
 String infoLine();

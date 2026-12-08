@@ -10,3 +10,5 @@ android/.kotlin/
 *.keystore
 *.jks
 android/dist/
+firmware/esp32/src/portal_page.h
+firmware/esp32/dist/

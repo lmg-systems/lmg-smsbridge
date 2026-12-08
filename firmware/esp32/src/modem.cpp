@@ -135,6 +135,10 @@ bool Modem::setup(const String& simPin) {
         if (i >= 0) { model = r.substring(i + 6, r.indexOf('\n', i) < 0 ? r.length() : r.indexOf('\n', i)); model.trim(); }
     }
     if (at("AT+CGMR", &r)) { revision = r; revision.replace("+CGMR:", ""); revision.trim(); }
+    if (imei.isEmpty() && at("AT+CGSN", &r)) {
+        for (char c : r) if (isDigit(c)) imei += c;
+        if (imei.length() != 15) imei = "";
+    }
     // The SIM is still being detected for a few seconds after *ATREADY.
     for (int i = 0; i < 15; i++) {
         if (at("AT+CPIN?", &r, 9000) && r.indexOf("READY") >= 0) break;
@@ -160,6 +164,14 @@ bool Modem::setup(const String& simPin) {
     at("AT+CNMI=1,1,0,1,0");
     at("AT+CPMS=\"ME\",\"ME\",\"ME\"");
     at("AT+COPS=3,0");  // operator name in long alphanumeric form
+    if (at("AT+CICCID", &r)) {
+        iccid = "";
+        for (char c : r.substring(r.indexOf(':') + 1)) if (isAlphaNumeric(c)) iccid += c;
+    }
+    if (at("AT+CSCA?", &r)) {
+        int q1 = r.indexOf('"'), q2 = r.indexOf('"', q1 + 1);
+        smsc = q1 >= 0 && q2 > q1 ? r.substring(q1 + 1, q2) : "";
+    }
     refresh();
     return true;
 }
@@ -189,7 +201,50 @@ bool Modem::refresh() {
         int act = r.substring(r.lastIndexOf(',') + 1).toInt();
         tech = q1 < 0 ? "" : act == 7 ? "LTE" : (act == 0 || act == 1 || act == 3) ? "2G" : "3G";
     }
+    readCpsi();
     return registered;
+}
+
+// "+CPSI: LTE,Online,268-03,0x1A2B,12345678,123,EUTRAN-BAND20,6300,5,5,-94,-1050,-750,14"
+// (system, state, MCC-MNC, TAC, cell id, PCI, band, EARFCN, DL bw, UL bw, RSRQ, RSRP, RSSI, SINR);
+// the A7670E answers "…,EUTRAN-BAND1,300,5,0,7,45,53,-4" (indices, see below).
+void Modem::readCpsi() {
+    String r;
+    lte.valid = false;
+    if (!at("AT+CPSI?", &r) || r.indexOf("LTE") < 0) return;
+    String f[14];
+    int n = 0, start = r.indexOf(':') + 1;
+    while (n < 14) {
+        int c = r.indexOf(',', start);
+        f[n++] = (c < 0 ? r.substring(start) : r.substring(start, c));
+        f[n - 1].trim();
+        if (c < 0) break;
+        start = c + 1;
+    }
+    if (n < 14 || f[1] != "Online") return;
+    lte.mccmnc = f[2];
+    lte.tac = f[3];
+    lte.cell = f[4].toInt();
+    lte.pci = f[5].toInt();
+    int b = f[6].lastIndexOf("BAND");
+    lte.band = b >= 0 ? f[6].substring(b + 4).toInt() : 0;
+    lte.earfcn = f[7].toInt();
+    int rsrq = f[10].toInt(), rsrp = f[11].toInt(), rssi = f[12].toInt();
+    if (rsrp >= 0) {
+        // The A7670E gives 3GPP TS 36.133 indices: RSRP n → -141 + n dBm, RSRQ n → -20 + n/2 dB
+        // (lower bounds), RSSI n → -110 + n dBm (as AT+CESQ on this modem).
+        lte.rsrp10 = (rsrp - 141) * 10;
+        lte.rsrq10 = rsrq * 5 - 200;
+        lte.rssi10 = (rssi - 110) * 10;
+    } else {  // other SIMCom modems: tenths of dB(m)
+        lte.rsrq10 = rsrq;
+        lte.rsrp10 = rsrp;
+        lte.rssi10 = rssi;
+    }
+    lte.sinr = f[13].toInt();
+    lte.valid = true;
+    static bool logged = false;
+    if (!logged) { logged = true; Serial.printf("[modem] %s\n", r.c_str()); }
 }
 
 Modem::Send Modem::sendPdu(const String& hex, int tpduLen, int& mr, String& error) {
