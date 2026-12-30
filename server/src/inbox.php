@@ -1,5 +1,5 @@
 <?php
-// lg-smsbridge — pages for incoming SMS: the admin Inbox, conversations, the client's "Incoming messages"
+// lmg-smsbridge — pages for incoming SMS: the admin Inbox, conversations, the client's "Incoming messages"
 // card, the phone's "SIM messages" card and the client's own view. See docs/inbound-sms.md.
 
 declare(strict_types=1);
@@ -221,7 +221,7 @@ function inbox_page(string $self, ?array $flash): string
 {
     [$form, $table, $query] = inbound_list($self, "$self/inbox", true);
     $counts = inbound_counts();
-    return '<header><h1>' . brand_mark() . 'LG-smsBridge</h1><a href="' . h($self) . '">← Dashboard</a></header>' . flash_html($flash)
+    return '<header><h1>' . brand_mark() . 'LMG-smsBridge</h1><a href="' . h($self) . '">← Dashboard</a></header>' . flash_html($flash)
         . '<section class="card"><div class="head"><h2>Inbox <small>' . $counts . '</small></h2><span class="hlinks">'
         . '<small class="livestate" id="livestate" role="status"></small>'
         . '<button type="button" class="livetoggle" id="livetoggle" title="Live: the list updates by itself. Static: it stays as it is.">● Live</button>'
@@ -265,7 +265,7 @@ function conversation_page(string $self, ?array $flash, ?array $client, bool $po
 {
     $number = (string) (normalize_number((string) ($_GET['number'] ?? '')) ?? '');
     $back = $portal ? $self : "$self/inbox";
-    $head = '<header><h1>' . brand_mark() . 'LG-smsBridge</h1><a href="' . h($back) . '">← ' . ($portal ? 'Your page' : 'Inbox') . '</a></header>'
+    $head = '<header><h1>' . brand_mark() . 'LMG-smsBridge</h1><a href="' . h($back) . '">← ' . ($portal ? 'Your page' : 'Inbox') . '</a></header>'
         . flash_html($flash);
     if ($number === '') {
         return $head . '<section class="card"><h2>Conversation</h2><p class="muted">No number given.</p></section>';

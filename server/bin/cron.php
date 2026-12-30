@@ -1,6 +1,6 @@
 <?php
-// lg-smsbridge — run every minute from cron:
-//   * * * * *  php /home/ACCOUNT/lg-smsbridge/server/bin/cron.php
+// lmg-smsbridge — run every minute from cron:
+//   * * * * *  php /home/ACCOUNT/lmg-smsbridge/server/bin/cron.php
 
 declare(strict_types=1);
 

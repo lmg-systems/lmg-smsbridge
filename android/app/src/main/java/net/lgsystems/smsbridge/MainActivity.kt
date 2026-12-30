@@ -128,7 +128,7 @@ class MainActivity : ComponentActivity() {
                 onKeepScreenOn = { prefs.keepScreenOn = it; bump++ },
                 onActivityDays = { prefs.activityDays = it; bump++ },
                 onClearActivity = { ActivityLog.clear(this) },
-                onOpenSite = { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://lg-systems.net"))) },
+                onOpenSite = { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://lmg-systems.com/products/lmg-smsbridge/"))) },
                 onQuit = { quit() })
         }
     }

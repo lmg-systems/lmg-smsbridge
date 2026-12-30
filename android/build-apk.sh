@@ -8,5 +8,5 @@ CACHE="$HOME/.cache/lg-smsbridge"
 ./gradlew --project-cache-dir "$CACHE/gradle" assembleDebug "$@"
 VERSION=$(sed -n 's/.*versionName = "\(.*\)"/\1/p' app/build.gradle.kts)
 mkdir -p dist
-cp "$CACHE/build/app/outputs/apk/debug/app-debug.apk" "dist/lg-smsbridge-$VERSION.apk"
-echo "dist/lg-smsbridge-$VERSION.apk"
+cp "$CACHE/build/app/outputs/apk/debug/app-debug.apk" "dist/lmg-smsbridge-$VERSION.apk"
+echo "dist/lmg-smsbridge-$VERSION.apk"

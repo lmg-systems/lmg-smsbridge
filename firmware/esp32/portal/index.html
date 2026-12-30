@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0b0c10">
-<title>LG-smsBridge device</title>
+<title>LMG-smsBridge device</title>
 <!-- The device's set-up page (docs/esp32-firmware.md §5). Built into the firmware by embed_portal.py,
      which puts the brand icon in place of the LOGO marker. It talks to the device through /api/… (JSON). -->
 <style>
@@ -92,7 +92,7 @@ nav button svg.mark{width:30px;height:30px;stroke:none}
   <div class="offline" id="offline">No answer from the device. Is this phone still on its set-up Wi-Fi?</div>
   <div class="appbar">
     <!--LOGO-->
-    <div><h1 id="title">Device</h1><small id="subtitle">LG-smsBridge</small></div>
+    <div><h1 id="title">Device</h1><small id="subtitle">LMG-smsBridge</small></div>
   </div>
 
   <main>
@@ -234,7 +234,7 @@ nav button svg.mark{width:30px;height:30px;stroke:none}
       </form>
     </section>
 
-    <!-- LG-smsBridge server -->
+    <!-- LMG-smsBridge server -->
     <section class="tab" id="t-server">
       <div class="card hero">
         <span class="st" id="s-chip" style="font-size:14px;padding:4px 12px"></span>
@@ -262,7 +262,7 @@ nav button svg.mark{width:30px;height:30px;stroke:none}
       <form class="card" data-api="/api/pair">
         <h2 id="s-pairtitle">Pair</h2>
         <label for="f-server">Server address</label>
-        <input id="f-server" name="server" type="url" required placeholder="https://example.com/lg-smsbridge" autocomplete="off" autocapitalize="none">
+        <input id="f-server" name="server" type="url" required placeholder="https://example.com/lmg-smsbridge" autocomplete="off" autocapitalize="none">
         <label for="f-code">Pairing code <small>(server dashboard: Pair a phone)</small></label>
         <input id="f-code" name="code" placeholder="XXXX-XXXX" autocomplete="off" autocapitalize="characters">
         <div class="row"><button id="s-pairbtn">Pair</button></div>
@@ -297,7 +297,7 @@ nav button svg.mark{width:30px;height:30px;stroke:none}
 (function(){
 "use strict";
 var S=null,tab="device",loaded=false,scanTimer=null;
-var TITLES={device:"Device",phone:"Phone",wifi:"Wi-Fi",server:"LG-smsBridge",sms:"SMS"};
+var TITLES={device:"Device",phone:"Phone",wifi:"Wi-Fi",server:"LMG-smsBridge",sms:"SMS"};
 function $(id){return document.getElementById(id)}
 function set(id,v){var e=$(id);if(e)e.textContent=(v===undefined||v===null||v==="")?"—":v}
 function esc(s){return String(s).replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Flash an LG-smsBridge ESP32 board</title>
+<title>Flash an LMG-smsBridge ESP32 board</title>
 <!-- Browser flasher (ESP Web Tools, Web Serial: Chrome or Edge on a computer). release.py copies it into
      dist/ next to the firmware image and manifest-*.json. Served over https://, or http://localhost. -->
 <script type="module" src="https://unpkg.com/esp-web-tools@10.1.0/dist/web/install-button.js?module"></script>
@@ -25,7 +25,7 @@ p{margin:10px 0}
 </style>
 </head>
 <body>
-<header><h1>LG-smsBridge — flash an ESP32 board</h1><p>LilyGO T-Call A7670E · firmware <span id="ver">…</span></p></header>
+<header><h1>LMG-smsBridge — flash an ESP32 board</h1><p>LilyGO T-Call A7670E · firmware <span id="ver">…</span></p></header>
 <main>
   <div class="card">
     <h2>1. Connect and install</h2>
@@ -56,7 +56,7 @@ p{margin:10px 0}
         writes its first lines.</li>
       <li>Near the top, find these lines:
         <pre>device key: esp32-1a2b3c4d5e6f7a8b
-configuration Wi-Fi: LG-smsBridge-7a8b  password: Ab3dEf7hJk</pre>
+configuration Wi-Fi: LMG-smsBridge-7a8b  password: Ab3dEf7hJk</pre>
         <small>The Wi-Fi name ends with the last 4 characters of the device key; the password has 10 letters and digits
         (no 0, O, 1, l or I, so it is easy to read). These are examples: your board shows its own.</small></li>
       <li><b>Write the Wi-Fi name and the password on a label</b> and stick it on the board.</li>
@@ -75,7 +75,7 @@ configuration Wi-Fi: LG-smsBridge-7a8b  password: Ab3dEf7hJk</pre>
   <div class="card">
     <h2>3. Set it up</h2>
     <ol>
-      <li>On a phone, join the Wi-Fi <code>LG-smsBridge-xxxx</code> with that password: the set-up page opens
+      <li>On a phone, join the Wi-Fi <code>LMG-smsBridge-xxxx</code> with that password: the set-up page opens
         (or go to <code>http://192.168.4.1/</code>).</li>
       <li><b>Wi-Fi</b> tab: add your network. <b>Server</b> tab: the server address and a pairing code from the server's
         dashboard (<i>Pair a phone</i>).</li>

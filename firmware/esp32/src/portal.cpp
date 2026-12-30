@@ -1,4 +1,4 @@
-// Configuration portal (§5): the board's own Wi-Fi network "LG-smsBridge-XXXX" with a page at
+// Configuration portal (§5): the board's own Wi-Fi network "LMG-smsBridge-XXXX" with a page at
 // http://192.168.4.1/ laid out like a phone (portal/index.html, built into portal_page.h). The page
 // reads and changes the device through /api/… (JSON answers, form-encoded requests).
 #include <ArduinoJson.h>
@@ -21,9 +21,9 @@ static bool open_ = false, routes_ = false;
 static uint32_t closeAt = 0, lastUse = 0;
 static String why_;
 static const uint32_t IDLE_CLOSE_MS = 15UL * 60 * 1000;
-static const char* REALM = "LG-smsBridge device";
+static const char* REALM = "LMG-smsBridge device";
 
-static String apName() { return "LG-smsBridge-" + deviceKey.substring(deviceKey.length() - 4); }
+static String apName() { return "LMG-smsBridge-" + deviceKey.substring(deviceKey.length() - 4); }
 
 static void sendJson(JsonDocument& d) {
     String out;

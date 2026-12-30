@@ -12,7 +12,7 @@ Import("env")  # noqa: F821 (PlatformIO)
 def merge(source, target, env):
     build = env.subst("$BUILD_DIR")
     version = env.GetProjectConfig().get("common", "fw_version")
-    name = "lg-smsbridge-esp32-%s-%s.bin" % (env.subst("$PIOENV"), version)
+    name = "lmg-smsbridge-esp32-%s-%s.bin" % (env.subst("$PIOENV"), version)
     dist = os.path.join(env.subst("$PROJECT_DIR"), "dist")
     os.makedirs(dist, exist_ok=True)
     board = env.BoardConfig()
@@ -31,7 +31,7 @@ def merge(source, target, env):
         "0x10000", os.path.join(build, "firmware.bin"),
     ], stdout=subprocess.DEVNULL)
     manifest = {
-        "name": "LG-smsBridge ESP32 (%s)" % env.subst("$PIOENV"),
+        "name": "LMG-smsBridge ESP32 (%s)" % env.subst("$PIOENV"),
         "version": version,
         "new_install_prompt_erase": True,
         "builds": [{"chipFamily": "ESP32", "parts": [{"path": name, "offset": 0}]}],

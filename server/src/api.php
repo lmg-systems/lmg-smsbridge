@@ -1,5 +1,5 @@
 <?php
-// lg-smsbridge — HTTP interfaces: Kannel sendsms, JSON API and the phone's API.
+// lmg-smsbridge — HTTP interfaces: Kannel sendsms, JSON API and the phone's API.
 
 declare(strict_types=1);
 
@@ -142,7 +142,7 @@ function api_send(): void
 {
     $client = basic_client();
     if ($client === null) {
-        header('WWW-Authenticate: Basic realm="lg-smsbridge"');
+        header('WWW-Authenticate: Basic realm="lmg-smsbridge"');
         json_response(401, ['error' => 'authentication required']);
         return;
     }
@@ -232,7 +232,7 @@ function api_status(string $uid): void
 {
     $client = basic_client();
     if ($client === null) {
-        header('WWW-Authenticate: Basic realm="lg-smsbridge"');
+        header('WWW-Authenticate: Basic realm="lmg-smsbridge"');
         json_response(401, ['error' => 'authentication required']);
         return;
     }

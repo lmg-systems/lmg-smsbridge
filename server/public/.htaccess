@@ -1,4 +1,4 @@
-# lg-smsbridge — Apache (cPanel)
+# lmg-smsbridge — Apache (cPanel)
 Options -Indexes
 
 <IfModule mod_rewrite.c>

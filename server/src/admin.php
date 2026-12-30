@@ -1,5 +1,5 @@
 <?php
-// lg-smsbridge — administration page: phones, clients, limits, queue, history and a test send.
+// lmg-smsbridge — administration page: phones, clients, limits, queue, history and a test send.
 
 declare(strict_types=1);
 
@@ -101,7 +101,7 @@ function admin(string $base, string $sub = ''): void
             header("Retry-After: $locked");
             $error = 'Too many failed attempts from this address. Try again in ' . (int) ceil($locked / 60) . ' min.';
         }
-        page('Sign in · LG-smsBridge', '<form method="post" class="card narrow"><h2 class="signin">' . brand_mark() . 'LG-smsBridge</h2>'
+        page('Sign in · LMG-smsBridge', '<form method="post" class="card narrow"><h2 class="signin">' . brand_mark() . 'LMG-smsBridge</h2>'
             . ($error ? '<p class="err">' . h($error) . '</p>' : '')
             . '<label>Username<input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required'
             . ($user === '' ? ' autofocus' : '') . ' value="' . h($user) . '"></label>'
@@ -151,9 +151,9 @@ function admin(string $base, string $sub = ''): void
     $parts = explode('/', trim($sub, '/'));
     $key = rawurldecode($parts[1] ?? '');
     if ($sub === '' || $sub === '/') {
-        page('LG-smsBridge', dashboard($self, $flash));
+        page('LMG-smsBridge', dashboard($self, $flash));
     } elseif ($parts[0] === 'password' && count($parts) === 1) {
-        page('Admin password · LG-smsBridge', password_page($self, $flash));
+        page('Admin password · LMG-smsBridge', password_page($self, $flash));
     } elseif ($parts[0] === 'live' && count($parts) === 1) {
         session_write_close();
         $client = ($_GET['client'] ?? '') !== '' ? row('SELECT * FROM clients WHERE username = ?', [(string) $_GET['client']]) : null;
@@ -171,19 +171,19 @@ function admin(string $base, string $sub = ''): void
             : ($device ? ['stats' => stats_html($self, null, $device), 'messages' => device_latest($self, $device)] + device_sums($device)
                 : live_parts($self)));
     } elseif ($parts[0] === 'history' && count($parts) === 1) {
-        page('History · LG-smsBridge', history($self, $flash));
+        page('History · LMG-smsBridge', history($self, $flash));
     } elseif ($parts[0] === 'inbox' && count($parts) === 1) {
-        page('Inbox · LG-smsBridge', inbox_page($self, $flash));
+        page('Inbox · LMG-smsBridge', inbox_page($self, $flash));
     } elseif ($parts[0] === 'conversation' && count($parts) === 1) {
         $cc = ($_GET['client'] ?? '') !== '' ? row('SELECT * FROM clients WHERE username = ?', [(string) $_GET['client']]) : null;
-        page('Conversation · LG-smsBridge', conversation_page($self, $flash, $cc, false));
+        page('Conversation · LMG-smsBridge', conversation_page($self, $flash, $cc, false));
     } elseif ($parts[0] === 'clients' && count($parts) === 2 && ($c = row('SELECT * FROM clients WHERE username = ?', [$key]))) {
-        page($c['name'] . ' · LG-smsBridge', client_page($self, $c, $flash));
+        page($c['name'] . ' · LMG-smsBridge', client_page($self, $c, $flash));
     } elseif ($parts[0] === 'phones' && count($parts) === 2 && ($d = row('SELECT * FROM devices WHERE slug = ?', [$key]))) {
-        page(device_label($d) . ' · LG-smsBridge', device_page($self, $d, $flash));
+        page(device_label($d) . ' · LMG-smsBridge', device_page($self, $d, $flash));
     } else {
         http_response_code(404);
-        page('Not found · LG-smsBridge', '<header><h1>' . brand_mark() . 'LG-smsBridge</h1><a href="' . h($self) . '">← Dashboard</a></header>'
+        page('Not found · LMG-smsBridge', '<header><h1>' . brand_mark() . 'LMG-smsBridge</h1><a href="' . h($self) . '">← Dashboard</a></header>'
             . '<section class="card"><h2>Not found</h2><p class="muted">This page does not exist, or the client or phone '
             . 'was renamed or removed.</p></section>');
     }
@@ -295,7 +295,7 @@ function setup(string $self): void
         $where = config()['setup_code_file'] !== ''
             ? 'the file set as <code>setup_code_file</code> in <code>config.php</code>'
             : 'the file <code>var/setup.code</code>, in the server\'s folder beside <code>config.php</code>';
-        $body = '<section class="card narrow wide"><h2>Welcome to LG-smsBridge</h2>'
+        $body = '<section class="card narrow wide"><h2>Welcome to LMG-smsBridge</h2>'
             . '<p>This server has no admin password yet. To show that the server is yours, enter its installation code: '
             . 'the server wrote it to ' . $where . '. Open it with cPanel\'s File Manager or over FTP.</p>'
             . ($error !== '' ? '<p class="err">' . h($error) . '</p>' : '')
@@ -308,23 +308,23 @@ function setup(string $self): void
                   . 'required autofocus placeholder="ABCD-EFGH-JKLM-NPQR"></label>'
                   . '<button class="go">Continue</button></form>')
             . '<p class="muted">The file is deleted once the admin password is set.</p></section>';
-        page('Set up · LG-smsBridge', $body);
+        page('Set up · LMG-smsBridge', $body);
         return;
     }
     $pw = pending_password();
-    $body = '<section class="card narrow wide"><h2>Welcome to LG-smsBridge</h2>' . ($pw === null
+    $body = '<section class="card narrow wide"><h2>Welcome to LMG-smsBridge</h2>' . ($pw === null
         ? '<p>This server has no admin password yet. The server generates it: there is one password and no username.</p>'
           . '<form method="post" action="' . h($self) . '">' . csrf_field()
           . '<input type="hidden" name="action" value="setup_generate"><button class="go">Generate the admin password</button></form>'
         : password_reveal($self, $pw, 'setup_confirm', 'setup_cancel', 'Your admin password:'))
         . '</section>';
-    page('Set up · LG-smsBridge', $body);
+    page('Set up · LMG-smsBridge', $body);
 }
 
 function password_page(string $self, ?array $flash): string
 {
     $pw = pending_password();
-    return '<header><h1>' . brand_mark() . 'LG-smsBridge</h1><a href="' . h($self) . '">← Dashboard</a></header>' . flash_html($flash)
+    return '<header><h1>' . brand_mark() . 'LMG-smsBridge</h1><a href="' . h($self) . '">← Dashboard</a></header>' . flash_html($flash)
         . '<section class="card"><h2>Admin password</h2>' . ($pw === null
             ? '<p>There is one admin password, generated by the server. You can replace it with a new one: the server '
               . 'generates it and shows it once; the current password stays in use until you confirm that you have '
@@ -824,7 +824,7 @@ function limit_fields(array $r, string $col, bool $withTtl): string
 
 function dashboard(string $self, ?array $flash): string
 {
-    $html = '<header><h1>' . brand_mark() . 'LG-smsBridge</h1><span class="hlinks"><a href="' . h(substr($self, 0, -strlen('/admin')) . '/docs')
+    $html = '<header><h1>' . brand_mark() . 'LMG-smsBridge</h1><span class="hlinks"><a href="' . h(substr($self, 0, -strlen('/admin')) . '/docs')
         . '" target="_blank" rel="noopener">Integration guide</a><a href="' . h("$self/inbox") . '">Inbox</a>'
         . '<a href="' . h("$self/password") . '">Admin password</a>'
         . form($self, 'logout', 'Sign out', [], 'link') . '</span></header>'
@@ -922,7 +922,7 @@ function dashboard_js(): string
  * The last number and text are kept in this browser (under $key).
  */
 function send_card(string $self, string $title, string $p, string $action, array $hidden, string $key, string $note,
-                   string $text = 'LG-smsBridge test'): string
+                   string $text = 'LMG-smsBridge test'): string
 {
     $dcc = preg_replace('/\D/', '', (string) config()['default_country_code']);
     $fields = '';
@@ -1233,7 +1233,7 @@ function client_page(string $self, array $c, ?array $flash): string
     $phones = array_column(array_map(fn($d) => ['id' => $d['id'], 'l' => device_label($d)], accepting_phones((int) $c['id'])), 'l', 'id');
     $days = (int) config()['retention_days'];
     $sums = client_sums($c);
-    return '<header><h1>' . brand_mark() . 'LG-smsBridge</h1><a href="' . h($self) . '">← Dashboard</a></header>' . flash_html($flash)
+    return '<header><h1>' . brand_mark() . 'LMG-smsBridge</h1><a href="' . h($self) . '">← Dashboard</a></header>' . flash_html($flash)
         . '<section class="stats" data-live="stats" aria-label="Messages of this client">' . stats_html($self, $c) . '</section>'
         . edit_cards($self, 'client_save', (int) $c['id'], client_url($self, $c), [
             ['client.main', '<h2>Client: ' . h($c['name']) . '</h2>' . kannel_get_warning($c, false)
@@ -1279,7 +1279,7 @@ function device_page(string $self, array $d, ?array $flash): string
 {
     $label = device_label($d);
     $sums = device_sums($d);
-    return '<header><h1>' . brand_mark() . 'LG-smsBridge</h1><a href="' . h($self) . '">← Dashboard</a></header>' . flash_html($flash)
+    return '<header><h1>' . brand_mark() . 'LMG-smsBridge</h1><a href="' . h($self) . '">← Dashboard</a></header>' . flash_html($flash)
         . '<section class="stats" data-live="stats" aria-label="Messages of this phone">' . stats_html($self, null, $d) . '</section>'
         . edit_cards($self, 'device_save', (int) $d['id'], device_url($self, $d), [
             ['phone.main', '<h2>Phone: ' . h($label) . '</h2>'
@@ -1433,7 +1433,7 @@ function history(string $self, ?array $flash): string
     $query = array_filter($f, fn($v) => $v !== '');
     $here = "$self/history";
 
-    $html = '<header><h1>' . brand_mark() . 'LG-smsBridge</h1><a href="' . h($self) . '">← Dashboard</a></header>' . flash_html($flash)
+    $html = '<header><h1>' . brand_mark() . 'LMG-smsBridge</h1><a href="' . h($self) . '">← Dashboard</a></header>' . flash_html($flash)
         . '<section class="card"><div class="head"><h2>History</h2><a class="btn" href="'
         . h($here . '?' . http_build_query($query + ['page' => $page]))
         . '" title="Reload the table with the same filters">↻ Refresh</a></div>'
@@ -1561,7 +1561,7 @@ function page(string $title, string $body): void
         . '.toc ol{margin:6px 0 0;padding-left:20px;columns:2}h4{font-size:13px;margin:12px 0 4px}section p,section li{max-width:75ch}'
         . '@media(max-width:700px){.toc ol{columns:1}.opt{display:none}.stats,.stats.five{grid-template-columns:repeat(3,1fr)}th,td{padding:6px 4px}.card{padding:14px 12px}}'
         . '</style></head><body><main>' . $body . '</main>'
-        . '<dialog id="confirmdlg" aria-labelledby="confirmdlg-t"><form method="dialog"><h2 id="confirmdlg-t">LG-smsBridge</h2><p></p>'
+        . '<dialog id="confirmdlg" aria-labelledby="confirmdlg-t"><form method="dialog"><h2 id="confirmdlg-t">LMG-smsBridge</h2><p></p>'
         . '<label class="opt-line dlg-check" hidden><input type="checkbox"> <span></span></label>'
         . '<div class="dlg-actions"><button value="cancel" class="plain">Cancel</button><button value="ok" class="dlg-ok">OK</button></div>'
         . '</form></dialog><script>'
@@ -1600,7 +1600,7 @@ function page(string $title, string $body): void
         . 'if(j.address&&j.address!==location.pathname){var old=location.pathname;history.replaceState(null,"",j.address);'
         // Every form on the page goes back to the new address, not only this one.
         . 'document.querySelectorAll("input[name=back]").forEach(function(b){if(b.value===old||b.value.indexOf(old+"?")===0)b.value=j.address+b.value.slice(old.length)})}'
-        . 'if(j.heading){var h2=f.querySelector("h2");if(h2)(h2.querySelector(".ttl")||h2).textContent=j.heading;document.title=j.heading.replace(/^[^:]+: /,"")+" · LG-smsBridge"}})'
+        . 'if(j.heading){var h2=f.querySelector("h2");if(h2)(h2.querySelector(".ttl")||h2).textContent=j.heading;document.title=j.heading.replace(/^[^:]+: /,"")+" · LMG-smsBridge"}})'
         . '.catch(function(){show("Not saved — reload the page and try again","err")})})}'
         . 'f.addEventListener("change",save);f.addEventListener("input",function(e){var t=e.target.type;'
         . 'if(t==="text"||t==="number"||t==="search"){clearTimeout(timer);timer=setTimeout(save,900)}});'
@@ -1667,7 +1667,7 @@ function portal(string $self, array $c, string $sub): void
     if ($parts[0] === 'conversation' && count($parts) === 1) {
         $flash = $_SESSION['flash'] ?? null;
         unset($_SESSION['flash']);
-        page('Conversation · LG-smsBridge', conversation_page($self, $flash, $c, true));
+        page('Conversation · LMG-smsBridge', conversation_page($self, $flash, $c, true));
         return;
     }
     if ($sub !== '' && $sub !== '/') {
@@ -1679,7 +1679,7 @@ function portal(string $self, array $c, string $sub): void
     [$filters, $table, $query] = portal_history($self, $c);
     [$incomingCard, , $inQuery] = portal_incoming($self, $c);
     $stranded = isset(stranded_clients()[(int) $c['id']]);
-    page($c['name'] . ' · LG-smsBridge', '<header><h1>' . brand_mark() . 'LG-smsBridge</h1><span class="hlinks">'
+    page($c['name'] . ' · LMG-smsBridge', '<header><h1>' . brand_mark() . 'LMG-smsBridge</h1><span class="hlinks">'
         . '<span class="muted">' . h($c['name']) . '</span>' . form($self, 'logout', 'Sign out', [], 'link') . '</span></header>'
         . flash_html($flash)
         . '<section class="stats five" data-live="stats" aria-label="Your messages">' . portal_stats($self, $c) . '</section>'

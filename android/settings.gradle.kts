@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "lg-smsbridge"
+rootProject.name = "lmg-smsbridge"
 include(":app")

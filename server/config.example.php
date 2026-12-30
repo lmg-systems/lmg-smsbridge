@@ -1,5 +1,5 @@
 <?php
-// lg-smsbridge configuration. Copy to config.php (outside the public folder) or point
+// lmg-smsbridge configuration. Copy to config.php (outside the public folder) or point
 // the SMSBRIDGE_CONFIG environment variable to it. Never commit the real file.
 
 return [

@@ -1,5 +1,5 @@
 <?php
-// lg-smsbridge — message queue, leases to phones and status callbacks.
+// lmg-smsbridge — message queue, leases to phones and status callbacks.
 
 declare(strict_types=1);
 
@@ -577,7 +577,7 @@ function http_call(string $method, string $url, ?string $body, array $headers = 
         CURLOPT_CONNECTTIMEOUT_MS => $ms,
         CURLOPT_FOLLOWLOCATION => false,
         CURLOPT_PROTOCOLS => CURLPROTO_HTTP | CURLPROTO_HTTPS,
-        CURLOPT_USERAGENT => 'lg-smsbridge/' . VERSION,
+        CURLOPT_USERAGENT => 'lmg-smsbridge/' . VERSION,
     ]);
     if ($resolve !== null) {
         curl_setopt($ch, CURLOPT_RESOLVE, [$resolve]);

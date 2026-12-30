@@ -18,7 +18,7 @@ Differences from the text below, found while building it:
 
 ## 1. The problem
 
-lg-smsbridge only sends. But a message sent from a SIM card comes from an ordinary phone
+lmg-smsbridge only sends. But a message sent from a SIM card comes from an ordinary phone
 number, and people answer it: "OK", "Who is this?", "STOP", a question about the message.
 Today those replies land in the gateway phone's own SMS app, where nobody reads them, and
 the client application that sent the message never learns about them.

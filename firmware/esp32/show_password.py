@@ -37,7 +37,7 @@ def show_password(source, target, env):
         print("The board did not print its password; open the serial monitor and press its reset button.")
         return
     bar = "=" * 60
-    print("\n%s\n  LG-smsBridge board ready — write this on its label:\n" % bar)
+    print("\n%s\n  LMG-smsBridge board ready — write this on its label:\n" % bar)
     print("  Set-up Wi-Fi : %s" % found["ssid"])
     print("  Password     : %s" % found["pass"])
     if "key" in found:

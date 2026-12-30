@@ -1,6 +1,6 @@
-# LG-smsBridge brand
+# LMG-smsBridge brand
 
-<img src="svg/lockup-on-light.svg" alt="LG-smsBridge" height="96">
+<img src="svg/lockup-on-light.svg" alt="LMG-smsBridge" height="96">
 
 The full guide is [brand-book.html](brand-book.html) (open it in a browser): concept,
 construction, variants, clear space, colour, typography, interface colours, misuse and files.

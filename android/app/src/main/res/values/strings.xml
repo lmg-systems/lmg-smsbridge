@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">LG-smsBridge</string>
+    <string name="app_name">LMG-smsBridge</string>
     <string name="channel_name">SMS gateway</string>
 
-    <string name="pair_intro">This phone sends the SMS messages that the LG-smsBridge server queues, using its own SIM card. To connect it, create a pairing code in the server\'s admin page (Phones → Pair a phone).</string>
+    <string name="pair_intro">This phone sends the SMS messages that the LMG-smsBridge server queues, using its own SIM card. To connect it, create a pairing code in the server\'s admin page (Phones → Pair a phone).</string>
     <string name="server_hint">Server address</string>
     <string name="code_hint">Pairing code (XXXX-XXXX)</string>
     <string name="name_hint">Name of this phone</string>

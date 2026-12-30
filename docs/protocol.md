@@ -1,6 +1,6 @@
-# lg-smsbridge — protocols
+# lmg-smsbridge — protocols
 
-lg-smsbridge turns an Android phone with a SIM card into an SMS gateway, with no
+lmg-smsbridge turns an Android phone with a SIM card into an SMS gateway, with no
 third-party service in the path:
 
 ```

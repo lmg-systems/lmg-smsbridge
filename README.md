@@ -1,4 +1,4 @@
-# LG-smsBridge
+# LMG-smsBridge
 
 An SMS gateway that sends through your own SIM card, in an Android phone or a small ESP32
 board with a 4G modem, with no third-party service in the path. Replies come back the same
@@ -26,25 +26,25 @@ and the database stay outside it.
 ### A. On its own subdomain
 
 1. **Subdomain** (e.g. `sms.example.pt`) with AutoSSL. Upload the `server/` folder to
-   `/home/ACCOUNT/lg-smsbridge/server` and point the subdomain's document root to
-   `/home/ACCOUNT/lg-smsbridge/server/public`. Only `public/` is reachable from the web.
+   `/home/ACCOUNT/lmg-smsbridge/server` and point the subdomain's document root to
+   `/home/ACCOUNT/lmg-smsbridge/server/public`. Only `public/` is reachable from the web.
 2. **Database** — see [Database](#database) below.
 3. **Configuration:** copy `server/config.example.php` to `server/config.php` and fill in
    the database. Keep the secrets out of git.
 4. **Cron** — see [Cron](#cron) below:
-   `* * * * * php /home/ACCOUNT/lg-smsbridge/server/bin/cron.php`
+   `* * * * * php /home/ACCOUNT/lmg-smsbridge/server/bin/cron.php`
 5. **First visit** — see [First visit](#first-visit) below.
 
-### B. In a folder of an existing site (e.g. `https://example.pt/lg-smsbridge/`)
+### B. In a folder of an existing site (e.g. `https://example.pt/lmg-smsbridge/`)
 
-1. Upload the **contents** of `server/` (without `tests/`) to `/home/ACCOUNT/lg-smsbridge/`,
-   outside `public_html`, and create `/home/ACCOUNT/lg-smsbridge/var/` (permissions 700)
+1. Upload the **contents** of `server/` (without `tests/`) to `/home/ACCOUNT/lmg-smsbridge/`,
+   outside `public_html`, and create `/home/ACCOUNT/lmg-smsbridge/var/` (permissions 700)
    for the database.
-2. In the site, create `public_html/lg-smsbridge/` with only two files:
+2. In the site, create `public_html/lmg-smsbridge/` with only two files:
    - `index.php`, which loads the code from outside the web root:
      ```php
      <?php
-     require '/home/ACCOUNT/lg-smsbridge/public/index.php';
+     require '/home/ACCOUNT/lmg-smsbridge/public/index.php';
      ```
    - `.htaccess`:
      ```apache
@@ -53,26 +53,26 @@ and the database stay outside it.
      Options -Indexes
      <IfModule mod_rewrite.c>
          RewriteEngine On
-         RewriteBase /lg-smsbridge/
+         RewriteBase /lmg-smsbridge/
          RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
          RewriteCond %{REQUEST_FILENAME} !-f
          RewriteRule ^ index.php [L,QSA]
      </IfModule>
      ```
      Drop the `PassengerEnabled` line if the site is plain PHP or static.
-3. **Configuration:** `/home/ACCOUNT/lg-smsbridge/config.php` (permissions 600), for example
+3. **Configuration:** `/home/ACCOUNT/lmg-smsbridge/config.php` (permissions 600), for example
    with SQLite:
    ```php
    <?php
    return [
-       'db' => ['dsn' => 'sqlite:/home/ACCOUNT/lg-smsbridge/var/smsbridge.sqlite'],
+       'db' => ['dsn' => 'sqlite:/home/ACCOUNT/lmg-smsbridge/var/smsbridge.sqlite'],
        'timezone' => 'Europe/Lisbon',
    ];
    ```
-4. **Cron:** `* * * * * php /home/ACCOUNT/lg-smsbridge/bin/cron.php`
-5. **First visit** at `https://example.pt/lg-smsbridge/admin`. All addresses then live under
-   the folder: `…/lg-smsbridge/cgi-bin/sendsms`, `…/lg-smsbridge/api/v1/messages`,
-   `…/lg-smsbridge/docs`, and the phone pairs with `https://example.pt/lg-smsbridge`.
+4. **Cron:** `* * * * * php /home/ACCOUNT/lmg-smsbridge/bin/cron.php`
+5. **First visit** at `https://example.pt/lmg-smsbridge/admin`. All addresses then live under
+   the folder: `…/lmg-smsbridge/cgi-bin/sendsms`, `…/lmg-smsbridge/api/v1/messages`,
+   `…/lmg-smsbridge/docs`, and the phone pairs with `https://example.pt/lmg-smsbridge`.
 
 ### Database
 
@@ -107,8 +107,8 @@ clean-up (3) **never** runs, so message records are kept for ever instead of
 
 Open `/admin` over HTTPS (the tables are created on first use; plain HTTP is redirected).
 The page asks for the **installation code**: the server has just written it to
-`var/setup.code`, beside `config.php` (option A: `/home/ACCOUNT/lg-smsbridge/server/var/`;
-option B: `/home/ACCOUNT/lg-smsbridge/var/`). Open the file in cPanel's File Manager and type
+`var/setup.code`, beside `config.php` (option A: `/home/ACCOUNT/lmg-smsbridge/server/var/`;
+option B: `/home/ACCOUNT/lmg-smsbridge/var/`). Open the file in cPanel's File Manager and type
 the code — only someone with access to the server's files can set the admin password. Then
 **Generate the admin password**: the server creates it and shows it once; copy it to your password manager
 and click **I have copied the password**. The code file is then deleted. Then:
@@ -123,7 +123,7 @@ messages and get their results, with examples.
 
 ## Phone
 
-1. Build: `android/build-apk.sh`. That gives `android/dist/lg-smsbridge-<version>.apk`
+1. Build: `android/build-apk.sh`. That gives `android/dist/lmg-smsbridge-<version>.apk`
    (needs `openjdk@17` and `android-commandlinetools` from Homebrew).
 2. Copy the APK to the phone and install it. Android asks you to allow installing
    from that source.
@@ -141,9 +141,9 @@ phone, powered by USB, with no screen and no operating system to look after.
 
 1. **Flash** the firmware: from the browser (`firmware/esp32/flasher/`, Chrome or Edge, with
    the image and `manifest-tcall_a7670.json` of a release beside it), or with esptool:
-   `esptool --chip esp32 write-flash 0x0 lg-smsbridge-esp32-tcall_a7670-<version>.bin`.
+   `esptool --chip esp32 write-flash 0x0 lmg-smsbridge-esp32-tcall_a7670-<version>.bin`.
    To build it yourself: `pio run -e tcall_a7670` in `firmware/esp32/` (PlatformIO).
-2. The board opens its own Wi-Fi network, `LG-smsBridge-XXXX`; its password is printed at the
+2. The board opens its own Wi-Fi network, `LMG-smsBridge-XXXX`; its password is printed at the
    end of flashing and on the serial console. Join it and open `http://192.168.4.1/`.
 3. Add a Wi-Fi network, and on the **Server** tab enter the server address and a pairing
    code. Mobile data through the board's own SIM can be turned on in the **Phone** tab
@@ -166,7 +166,7 @@ Applications that support a Kannel or "generic HTTP SMS gateway" need three sett
 
 | Setting | Value |
 |---|---|
-| URL | `https://sms.example.pt/cgi-bin/sendsms` (in a folder: `https://example.pt/lg-smsbridge/cgi-bin/sendsms`) |
+| URL | `https://sms.example.pt/cgi-bin/sendsms` (in a folder: `https://example.pt/lmg-smsbridge/cgi-bin/sendsms`) |
 | username | the client's username, e.g. `myapp` |
 | password | the client's password |
 
@@ -230,7 +230,7 @@ limits, callbacks, admin) against SQLite and PHP's built-in server.
 
 ## License
 
-LG-smsBridge is © 2026 [LG-Systems](https://lg-systems.net) and is released under the
+LMG-smsBridge is © 2026 [LMG-Systems](https://lmg-systems.com) and is released under the
 [MIT License](LICENSE).
 
 The ESP32 firmware is built with the Arduino core for the ESP32 and ArduinoJson, and the

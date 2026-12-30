@@ -1,5 +1,5 @@
 <?php
-// lg-smsbridge — incoming SMS: what the phones forward, linking to clients, opt-out, automatic reply,
+// lmg-smsbridge — incoming SMS: what the phones forward, linking to clients, opt-out, automatic reply,
 // delivery to the clients (webhook, Kannel style, pull) and retention. See docs/inbound-sms.md.
 
 declare(strict_types=1);
@@ -336,7 +336,7 @@ function api_inbound(): void
 {
     $client = basic_client();
     if ($client === null) {
-        header('WWW-Authenticate: Basic realm="lg-smsbridge"');
+        header('WWW-Authenticate: Basic realm="lmg-smsbridge"');
         json_response(401, ['error' => 'authentication required']);
         return;
     }
@@ -353,7 +353,7 @@ function api_inbound_ack(): void
 {
     $client = basic_client();
     if ($client === null) {
-        header('WWW-Authenticate: Basic realm="lg-smsbridge"');
+        header('WWW-Authenticate: Basic realm="lmg-smsbridge"');
         json_response(401, ['error' => 'authentication required']);
         return;
     }

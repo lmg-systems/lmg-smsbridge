@@ -78,7 +78,7 @@ static HttpResult postOnce(const String& base, const String& path, const String&
         clientOrigin = originOf(url);
         esp_http_client_set_header(client, "Content-Type", "application/json");
         esp_http_client_set_header(client, "Accept", "application/json");
-        esp_http_client_set_header(client, "User-Agent", "LG-smsBridge-ESP32/" FW_VERSION);
+        esp_http_client_set_header(client, "User-Agent", "LMG-smsBridge-ESP32/" FW_VERSION);
     } else {
         esp_http_client_set_url(client, url.c_str());
         esp_http_client_set_method(client, HTTP_METHOD_POST);

@@ -1,9 +1,9 @@
 # ESP32 firmware — specification
 
-Status: **built** (`firmware/esp32/`) · version `esp32-1.0.0`
+Status: **built** (`firmware/esp32/`) · version `esp32-1.1.0`
 
 An ESP32 board with a 4G (LTE Cat-1) modem can replace the Android phone as an
-LG-smsBridge sending device. To the server it is just another phone: it speaks the
+LMG-smsBridge sending device. To the server it is just another phone: it speaks the
 same device protocol ([protocol.md §3](protocol.md)), so the server needs no change.
 
 ```
@@ -107,7 +107,7 @@ firmware/esp32/
 
 ### 3.1 Flashing a board
 
-Each build writes `firmware/esp32/dist/` (not in git): `lg-smsbridge-esp32-<env>-<version>.bin`
+Each build writes `firmware/esp32/dist/` (not in git): `lmg-smsbridge-esp32-<env>-<version>.bin`
 (bootloader, partition table, boot selector and firmware in one image, written at address
 0), `manifest-<env>.json` and the flasher page `index.html`. Three ways to flash:
 
@@ -115,7 +115,7 @@ Each build writes `firmware/esp32/dist/` (not in git): `lg-smsbridge-esp32-<env>
    `pio run -e tcall_a7670 -t upload --upload-port /dev/cu.usbserial-XXXX`. At the end it
    shows the board's set-up Wi-Fi name, factory password and device key, for its label.
 2. **With esptool only** (`pip install esptool`, no PlatformIO):
-   `esptool --chip esp32 -p /dev/cu.usbserial-XXXX -b 460800 write-flash 0x0 lg-smsbridge-esp32-tcall_a7670-1.0.0.bin`.
+   `esptool --chip esp32 -p /dev/cu.usbserial-XXXX -b 460800 write-flash 0x0 lmg-smsbridge-esp32-tcall_a7670-1.1.0.bin`.
    Add `erase-flash` first for a new board. The password is then on the serial console.
 3. **From the browser** (Chrome or Edge on a computer, nothing to install): open the
    flasher page served over https:// or from localhost (`python3 -m http.server -d dist`,
@@ -123,7 +123,7 @@ Each build writes `firmware/esp32/dist/` (not in git): `lg-smsbridge-esp32-<env>
    *Reset device* to read the password. Published on an https site, anyone can flash a
    board from it.
 
-A new board then makes its own device key, name `lg-smsbridge-xxxx` and factory password
+A new board then makes its own device key, name `lmg-smsbridge-xxxx` and factory password
 on first start; it is set up and paired on the portal (§5).
 
 ## 4. Identity and stored settings
@@ -138,9 +138,9 @@ Settings live in **NVS** (namespace `smsbridge`):
 |---|---|
 | `wifi_n`, `ws0`…`ws4`, `wp0`…`wp4` | up to 5 Wi-Fi networks (name, password), in the order chosen on the page |
 | `wifi_last` | index of the network that worked last (tried first) |
-| `server` | base address, e.g. `https://sms.example.pt` or `https://example.pt/lg-smsbridge` (no trailing slash) |
+| `server` | base address, e.g. `https://sms.example.pt` or `https://example.pt/lmg-smsbridge` (no trailing slash) |
 | `token` | device token from pairing (secret) |
-| `name` | name of this device, shown on the server (default `lg-smsbridge-<last 4 of key>`, like the host name) |
+| `name` | name of this device, shown on the server (default `lmg-smsbridge-<last 4 of key>`, like the host name) |
 | `portal_pass` | password of the configuration page (generated on first start, see §5) |
 | `sim_pin` | optional SIM PIN, if the card keeps one |
 | `paused` | sending paused from the portal (§5) |
@@ -150,7 +150,9 @@ Settings live in **NVS** (namespace `smsbridge`):
 
 Before 0.3.0 the board kept one network in `wifi_ssid`/`wifi_pass` and the default name
 was `ESP32 <last 4>`: 0.3.0 moves the network into the list and renames a board that still
-has the old default name.
+has the old default name. 1.1.0 does the same for `lg-smsbridge-<last 4>`, the default name
+before the product became LMG-smsBridge; a name chosen on the page or the server is kept.
+The set-up Wi-Fi becomes `LMG-smsBridge-XXXX` and the address `lmg-smsbridge-xxxx.local`.
 
 NVS encryption is enabled when the board's flash encryption is on (optional, §10).
 
@@ -170,7 +172,7 @@ last; that order also covers hidden networks.
 
 **How**
 
-- The board starts a Wi-Fi access point `LG-smsBridge-XXXX` (last 4 of the device key),
+- The board starts a Wi-Fi access point `LMG-smsBridge-XXXX` (last 4 of the device key),
   WPA2 with the `portal_pass`, and a captive page at `http://192.168.4.1/`.
 - The **factory password** is generated once, on the first start after flashing (10
   characters), and kept in its own NVS namespace `factory`, which a factory reset does not
@@ -181,12 +183,12 @@ last; that order also covers hidden networks.
 - `portal_pass` starts as the factory password and can be changed on the page. Holding
   BOOT for 15 seconds does a **factory reset**: erases all settings, including the token,
   and the portal password goes back to the factory one.
-- On the home network the board also answers as **`http://lg-smsbridge-xxxx.local/`**
+- On the home network the board also answers as **`http://lmg-smsbridge-xxxx.local/`**
   (mDNS) while the portal is open; its address is also in the router's list (host name
-  `lg-smsbridge-xxxx`), on the Wi-Fi tab and in `info` on the server's dashboard.
+  `lmg-smsbridge-xxxx`), on the Wi-Fi tab and in `info` on the server's dashboard.
 
 **The page** (English, one HTML file of about 10 KB gzipped, no outside resources) is laid
-out like a phone, in the LG-smsBridge colours: a **status bar** at the top (the browser's
+out like a phone, in the LMG-smsBridge colours: a **status bar** at the top (the browser's
 clock, operator, signal bars, LTE/3G/2G, Wi-Fi strength, a dot for the server state:
 green connected, amber waiting, red problem) and **five tabs** at the bottom. On a computer
 it is drawn inside a phone frame; on a phone it fills the screen. It refreshes every 5 s.
@@ -196,7 +198,7 @@ it is drawn inside a phone frame; on a phone it fills the screen. It refreshes e
 | **Device** | name, device key, firmware, board, time running, free memory, last restart reason, set-up Wi-Fi name and when it closes | name (sends `hello` at once), set-up Wi-Fi password, close the set-up Wi-Fi, restart, factory reset |
 | **Phone** | operator, registered, technology, signal (dBm, 0–4); on LTE: MCC-MNC, band, EARFCN, RSRP, RSRQ, SINR, cell (`AT+CPSI?`); SIM state, ICCID, SMS centre, PIN saved / refused; modem model, revision, IMEI; mobile data state and address | SIM PIN (tried within 15 s; a refused PIN is never tried again); mobile data on/off, which network first, APN, request interval on mobile data, with an estimate of the monthly use (§6.1) |
 | **Wi-Fi** | the network in use, signal, IP, host name, MAC; saved networks (up to 5) | add a network (from the list found nearby or typed, for hidden ones), change its password, forget, move up |
-| **Server** (LG-smsBridge; the tab's icon is the brand mark) | server address, connection in use (Wi-Fi / mobile data), state, paired (name, alias), last contact, reports waiting, received-SMS forwarding, SMS sent since start, last problem | **pause / resume sending** (below); server address and pairing code (`XXXX-XXXX`, server dashboard → Pair a phone): pairs at once and shows the result or the server's error; unpair |
+| **Server** (LMG-smsBridge; the tab's icon is the brand mark) | server address, connection in use (Wi-Fi / mobile data), state, paired (name, alias), last contact, reports waiting, received-SMS forwarding, SMS sent since start, last problem | **pause / resume sending** (below); server address and pairing code (`XXXX-XXXX`, server dashboard → Pair a phone): pairs at once and shows the result or the server's error; unpair |
 | **SMS** | the last 30 SMS sent and received since the device started (number, text, time, status: sent / delivered / undelivered / failed, received / forwarded / dropped) | — |
 
 **Access and closing.** While the portal is open the page answers on the set-up Wi-Fi
@@ -439,7 +441,7 @@ Replies and other SMS sent to the board's SIM go to the server as the Android ap
 
 | # | Test | Expected |
 |---|---|---|
-| T1 | Send "LG-smsBridge test" to a mobile | arrives; server shows `sent`, then `delivered` |
+| T1 | Send "LMG-smsBridge test" to a mobile | arrives; server shows `sent`, then `delivered` |
 | T2 | Unicode text "Olá! O seu código é 482913" | arrives intact; 1 part |
 | T3 | 400-character GSM text | 3 parts joined on the phone; server counted 3 SMS |
 | T4 | 75 characters with `ã` | 2 parts (UCS-2 67 + 8) |

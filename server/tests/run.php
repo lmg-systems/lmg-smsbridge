@@ -1,5 +1,5 @@
 <?php
-// lg-smsbridge — end-to-end test with SQLite and PHP's built-in server.
+// lmg-smsbridge — end-to-end test with SQLite and PHP's built-in server.
 // Usage: php tests/run.php
 
 declare(strict_types=1);
@@ -660,8 +660,8 @@ try {
     [$c, $b] = $other('GET', "$base/admin");
     check(str_contains($b, 'Admin password'), 'a second browser signs in');
     [$c, $b] = $admin('GET', "$base/admin/password");
-    check(str_contains($b, 'Generate a new password') && str_contains($b, 'data-confirm=') && str_contains($b, '<h2 id="confirmdlg-t">LG-smsBridge</h2>'),
-        'password page asks first, in the page\'s own LG-smsBridge dialog');
+    check(str_contains($b, 'Generate a new password') && str_contains($b, 'data-confirm=') && str_contains($b, '<h2 id="confirmdlg-t">LMG-smsBridge</h2>'),
+        'password page asks first, in the page\'s own LMG-smsBridge dialog');
     $admin('POST', "$base/admin", ['csrf' => $csrfOf($b), 'action' => 'pw_generate']);
     [$c, $b] = $admin('GET', "$base/admin/password");
     $newPw = $pwOf($b);
@@ -708,7 +708,7 @@ try {
 
     [$c, $b] = http('GET', "$base/");
     check($c === 200 && str_contains($b, 'An SMS gateway of your own') && str_contains($b, 'href="/admin"')
-        && str_contains($b, 'href="/docs"') && str_contains($b, 'LG-smsBridge ' . VERSION), 'the root shows the welcome page');
+        && str_contains($b, 'href="/docs"') && str_contains($b, 'LMG-smsBridge ' . VERSION), 'the root shows the welcome page');
 
     echo "Client page\n";
     q('INSERT INTO clients (name, username, password_hash, created_at) VALUES (?, ?, ?, ?)',

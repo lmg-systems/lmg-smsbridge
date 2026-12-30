@@ -1,11 +1,11 @@
 <?php
-// lg-smsbridge — configuration, database and small helpers.
+// lmg-smsbridge — configuration, database and small helpers.
 
 declare(strict_types=1);
 
 namespace SmsBridge;
 
-const VERSION = '1.0.0';
+const VERSION = '1.2.0';
 
 function defaults(): array
 {
@@ -71,7 +71,7 @@ function config(): array
         $path = getenv('SMSBRIDGE_CONFIG') ?: dirname(__DIR__) . '/config.php';
         if (!is_file($path)) {
             http_response_code(500);
-            exit("lg-smsbridge: configuration file not found\n");
+            exit("lmg-smsbridge: configuration file not found\n");
         }
         $cfg = array_replace_recursive(defaults(), require $path);
         date_default_timezone_set($cfg['timezone']);

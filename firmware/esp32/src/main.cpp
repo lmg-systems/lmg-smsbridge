@@ -1,4 +1,4 @@
-// LG-smsBridge ESP32 firmware: the board behaves as a sending phone (docs/esp32-firmware.md §6).
+// LMG-smsBridge ESP32 firmware: the board behaves as a sending phone (docs/esp32-firmware.md §6).
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <ESPmDNS.h>
@@ -606,15 +606,16 @@ void setup() {
         cfg.save();
     }
     String suffix = deviceKey.substring(deviceKey.length() - 4);
-    if (cfg.name.isEmpty() || cfg.name == "ESP32 " + suffix) {  // the default before 0.3.0
-        cfg.name = "lg-smsbridge-" + suffix;
+    // The defaults before 0.3.0 and before 1.1.0 (the LG-smsBridge name); a name the user chose stays.
+    if (cfg.name.isEmpty() || cfg.name == "ESP32 " + suffix || cfg.name == "lg-smsbridge-" + suffix) {
+        cfg.name = "lmg-smsbridge-" + suffix;
         cfg.save();
     }
-    Serial.printf("\nLG-smsBridge ESP32 %s on %s\n", FW_VERSION, BOARD_NAME);
+    Serial.printf("\nLMG-smsBridge ESP32 %s on %s\n", FW_VERSION, BOARD_NAME);
     Serial.printf("device key: %s\n", deviceKey.c_str());
     // Read by show_password.py after flashing (label for the board). The factory password is printed,
     // not one changed later on the page.
-    Serial.printf("configuration Wi-Fi: LG-smsBridge-%s  password: %s\n",
+    Serial.printf("configuration Wi-Fi: LMG-smsBridge-%s  password: %s\n",
                   deviceKey.substring(deviceKey.length() - 4).c_str(), factoryPass.c_str());
     if (cfg.portalPass != factoryPass) Serial.println("(the portal password was changed on the page; a factory reset brings this one back)");
     Serial.printf("server: %s  token: %s  reset reason: %d\n", cfg.server.isEmpty() ? "(none)" : cfg.server.c_str(),
@@ -630,9 +631,9 @@ void setup() {
 
     WiFi.persistent(false);
     WiFi.mode(WIFI_STA);
-    String host = "lg-smsbridge-" + deviceKey.substring(deviceKey.length() - 4);
+    String host = "lmg-smsbridge-" + deviceKey.substring(deviceKey.length() - 4);
     WiFi.setHostname(host.c_str());
-    // http://lg-smsbridge-xxxx.local/ on the home network (the page answers while the portal is open).
+    // http://lmg-smsbridge-xxxx.local/ on the home network (the page answers while the portal is open).
     if (MDNS.begin(host.c_str())) MDNS.addService("http", "tcp", 80);
     WiFi.setAutoReconnect(true);
     wifiTick();

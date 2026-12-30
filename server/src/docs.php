@@ -1,5 +1,5 @@
 <?php
-// lg-smsbridge — integration guide for external applications (public page at /docs).
+// lmg-smsbridge — integration guide for external applications (public page at /docs).
 
 declare(strict_types=1);
 
@@ -13,7 +13,7 @@ function code(string $lang, string $src): string
         . h(trim($src, "\n")) . '</code></pre></div>';
 }
 
-/** This server's full address, as the browser reached it (e.g. https://example.com/lg-smsbridge). */
+/** This server's full address, as the browser reached it (e.g. https://example.com/lmg-smsbridge). */
 function base_url(string $base): string
 {
     return (is_https() ? 'https' : 'http') . '://' . ($_SERVER['HTTP_HOST'] ?? 'localhost') . $base;
@@ -26,7 +26,7 @@ function docs_page(string $base): void
     $fill = fn(string $s) => str_replace('{BASE}', $url, $s);
     $c = fn(string $lang, string $src) => code($lang, $fill($src));
 
-    $body = '<header><h1>' . brand_mark() . 'LG-smsBridge · Integration guide</h1></header>'
+    $body = '<header><h1>' . brand_mark() . 'LMG-smsBridge · Integration guide</h1></header>'
         . '<nav class="toc card"><b>Contents</b><ol>'
         . '<li><a href="#overview">How it works</a></li><li><a href="#credentials">Credentials</a></li>'
         . '<li><a href="#text">Text, accents and long messages</a></li><li><a href="#json">Sending with the JSON API</a></li>'
@@ -350,7 +350,7 @@ curl -u myapp:PASSWORD -H "Content-Type: application/json" -d \'{"ids": ["c1d0�
         . h(implode('</code> or <code>', $cfg['optin_keywords'])) . '</code> undoes it. You are told with an item of type '
         . '<code>opt_out</code> / <code>opt_in</code>.</p></section>';
 
-    page('Integration guide · LG-smsBridge', $body);
+    page('Integration guide · LMG-smsBridge', $body);
 }
 
 /** The welcome page at the server's root: what this is, and where to go. */
@@ -358,11 +358,11 @@ function home_page(string $base): void
 {
     $admin = $base . '/admin';
     $docs = $base . '/docs';
-    page('LG-smsBridge · SMS gateway', '<header><h1>' . brand_mark() . 'LG-smsBridge</h1><span class="hlinks">'
+    page('LMG-smsBridge · SMS gateway', '<header><h1>' . brand_mark() . 'LMG-smsBridge</h1><span class="hlinks">'
         . '<a href="' . h($docs) . '">Integration guide</a><a class="btn" href="' . h($admin) . '">Sign in</a></span></header>'
 
         . '<section class="card"><h2>An SMS gateway of your own</h2>'
-        . '<p>LG-smsBridge lets applications send SMS through an Android phone with an ordinary SIM card. '
+        . '<p>LMG-smsBridge lets applications send SMS through an Android phone with an ordinary SIM card. '
         . 'An application hands its messages to this server; a phone paired with it sends them, one by one, '
         . 'and reports whether each one was sent and delivered.</p>'
         . '<pre class="flow">application ──HTTP──▶ this server ──queue──▶ phone ──SMS──▶ recipient</pre></section>'
@@ -372,7 +372,7 @@ function home_page(string $base): void
         . 'each with its own username, password and limits.</p></div>'
         . '<div><h3>This server</h3><p class="muted">Keeps the queue, applies the limits and sending hours, '
         . 'retries, shares the work between phones and keeps the history.</p></div>'
-        . '<div><h3>The phone</h3><p class="muted">The LG-smsBridge app sends each message with its SIM card '
+        . '<div><h3>The phone</h3><p class="muted">The LMG-smsBridge app sends each message with its SIM card '
         . 'and reports the result, so the application can follow it.</p></div></div></section>'
 
         . '<section class="card"><h2>Where to go</h2><div class="fields">'
@@ -382,5 +382,5 @@ function home_page(string $base): void
         . '<div><h3><a href="' . h($docs) . '">Integration guide</a></h3><p class="muted">For developers: how an '
         . 'application sends messages and gets their results.</p></div></div></section>'
 
-        . '<p class="muted" style="text-align:center">LG-smsBridge ' . h(VERSION) . ' · LG-Systems</p>');
+        . '<p class="muted" style="text-align:center">LMG-smsBridge ' . h(VERSION) . ' · LMG-Systems</p>');
 }

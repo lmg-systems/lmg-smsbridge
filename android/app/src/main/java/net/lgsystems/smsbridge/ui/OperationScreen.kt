@@ -92,7 +92,7 @@ fun OperationScreen(
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("LG-smsBridge", fontSize = 22.sp, fontWeight = FontWeight.Medium)
+                Text("LMG-smsBridge", fontSize = 22.sp, fontWeight = FontWeight.Medium)
                 if (m.phoneName.isNotEmpty()) {
                     Text(m.phoneName, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -140,7 +140,7 @@ private fun NotPairedCard(onSettings: () -> Unit) {
     Card(shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = t.bg, contentColor = t.fg)) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Not paired", fontSize = 26.sp, fontWeight = FontWeight.Medium)
-            Text("Connect this phone to your LG-smsBridge server with a pairing code from the server's admin page.",
+            Text("Connect this phone to your LMG-smsBridge server with a pairing code from the server's admin page.",
                 fontSize = 14.sp, lineHeight = 20.sp)
             Button(onClick = onSettings, colors = ButtonDefaults.buttonColors(containerColor = t.button, contentColor = t.onButton)) {
                 Text("Pair this phone")

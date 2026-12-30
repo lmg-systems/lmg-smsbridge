@@ -72,7 +72,7 @@ class Api(server: String, private val token: String = "") {
             conn.doOutput = true
             conn.setRequestProperty("Content-Type", "application/json")
             conn.setRequestProperty("Accept", "application/json")
-            conn.setRequestProperty("User-Agent", "lg-smsbridge-android/${BuildConfig.VERSION_NAME}")
+            conn.setRequestProperty("User-Agent", "lmg-smsbridge-android/${BuildConfig.VERSION_NAME}")
             if (token.isNotEmpty()) conn.setRequestProperty("Authorization", "Bearer $token")
             conn.outputStream.use { it.write(body.toString().toByteArray()) }
             val code = conn.responseCode

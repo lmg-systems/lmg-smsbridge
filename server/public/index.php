@@ -1,5 +1,5 @@
 <?php
-// lg-smsbridge — front controller. The web server's document root is this folder.
+// lmg-smsbridge — front controller. The web server's document root is this folder.
 
 declare(strict_types=1);
 
@@ -96,7 +96,7 @@ try {
         text_response(404, 'Not found');
     }
 } catch (\Throwable $e) {
-    error_log('lg-smsbridge: ' . $e);
+    error_log('lmg-smsbridge: ' . $e);
     if (!headers_sent()) {
         text_response(500, 'Internal error');
     }
@@ -118,5 +118,5 @@ try {
         run_inbound(10, $deadline);
     }
 } catch (\Throwable $e) {
-    error_log('lg-smsbridge callbacks: ' . $e);
+    error_log('lmg-smsbridge callbacks: ' . $e);
 }

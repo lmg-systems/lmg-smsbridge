@@ -216,7 +216,7 @@ fun SettingsScreen(
             InfoRow("Device key", m.deviceKey, mono = true)
             Divider()
             TextButton(onClick = onOpenSite, modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)) {
-                Text("LG-Systems · open source")
+                Text("LMG-Systems · open source")
             }
             Divider()
             TextButton(onClick = { confirmQuit = true }, modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)) {
