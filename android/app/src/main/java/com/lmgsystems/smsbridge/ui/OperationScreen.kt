@@ -1,4 +1,4 @@
-package net.lgsystems.smsbridge.ui
+package com.lmgsystems.smsbridge.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -51,11 +51,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import net.lgsystems.smsbridge.ActivityLog
-import net.lgsystems.smsbridge.GatewayStatus
-import net.lgsystems.smsbridge.Phase
-import net.lgsystems.smsbridge.R
-import net.lgsystems.smsbridge.phaseTitle
+import com.lmgsystems.smsbridge.ActivityLog
+import com.lmgsystems.smsbridge.GatewayStatus
+import com.lmgsystems.smsbridge.Phase
+import com.lmgsystems.smsbridge.R
+import com.lmgsystems.smsbridge.phaseTitle
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale

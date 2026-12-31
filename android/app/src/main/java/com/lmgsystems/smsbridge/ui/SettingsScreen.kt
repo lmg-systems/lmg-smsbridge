@@ -1,4 +1,4 @@
-package net.lgsystems.smsbridge.ui
+package com.lmgsystems.smsbridge.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -267,9 +267,9 @@ fun PairingScreen(
         Section("Server")
         Panel(padding = 16) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(40.dp).clip(CircleShape).background(toneOf(net.lgsystems.smsbridge.Phase.NO_NETWORK).bg),
+                Box(Modifier.size(40.dp).clip(CircleShape).background(toneOf(com.lmgsystems.smsbridge.Phase.NO_NETWORK).bg),
                     contentAlignment = Alignment.Center) {
-                    Text("!", fontWeight = FontWeight.Bold, color = toneOf(net.lgsystems.smsbridge.Phase.NO_NETWORK).fg)
+                    Text("!", fontWeight = FontWeight.Bold, color = toneOf(com.lmgsystems.smsbridge.Phase.NO_NETWORK).fg)
                 }
                 Spacer(Modifier.size(12.dp))
                 Column {
@@ -282,7 +282,7 @@ fun PairingScreen(
                 placeholder = { Text("https://sms.example.com") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
                 supportingText = if (server.trim().startsWith("http://", ignoreCase = true)) {
                     {
-                        val local = !net.lgsystems.smsbridge.Api.secure(server).startsWith("https://")
+                        val local = !com.lmgsystems.smsbridge.Api.secure(server).startsWith("https://")
                         Text(if (local) "Without HTTPS: use it only for tests on a local network."
                             else "The app connects with https:// — never in clear.",
                             color = if (local) Warn else MaterialTheme.colorScheme.onSurfaceVariant)

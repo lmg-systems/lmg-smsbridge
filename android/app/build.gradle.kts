@@ -5,15 +5,15 @@ plugins {
 }
 
 android {
-    namespace = "net.lgsystems.smsbridge"
+    namespace = "com.lmgsystems.smsbridge"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "net.lgsystems.smsbridge"
+        applicationId = "com.lmgsystems.smsbridge"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
-        versionName = "1.2.0"
+        versionCode = 12
+        versionName = "1.3.0"
     }
 
     buildTypes {

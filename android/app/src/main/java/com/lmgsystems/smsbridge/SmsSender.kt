@@ -1,4 +1,4 @@
-package net.lgsystems.smsbridge
+package com.lmgsystems.smsbridge
 
 import android.app.PendingIntent
 import android.content.Context
@@ -85,7 +85,7 @@ class SmsSender(private val context: Context) {
 
     private fun pending(kind: String, id: String, part: Int, masked: String): PendingIntent {
         val intent = Intent(context, SmsResultReceiver::class.java)
-            .setAction("net.lgsystems.smsbridge.$kind")
+            .setAction("com.lmgsystems.smsbridge.$kind")
             .setData(Uri.parse("smsbridge://$kind/$id/$part"))
             .putExtra("id", id)
             .putExtra("masked", masked)

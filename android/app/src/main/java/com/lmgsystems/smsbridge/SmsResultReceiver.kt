@@ -1,4 +1,4 @@
-package net.lgsystems.smsbridge
+package com.lmgsystems.smsbridge
 
 import android.app.Activity
 import android.content.BroadcastReceiver
@@ -11,14 +11,14 @@ class SmsResultReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val id = intent.getStringExtra("id") ?: return
         when (intent.action) {
-            "net.lgsystems.smsbridge.sent" -> {
+            "com.lmgsystems.smsbridge.sent" -> {
                 val wait = SmsSender.waits[id] ?: return
                 if (resultCode != Activity.RESULT_OK && wait.error == null) {
                     wait.error = SmsSender.sentError(resultCode)
                 }
                 wait.latch.countDown()
             }
-            "net.lgsystems.smsbridge.delivered" -> {
+            "com.lmgsystems.smsbridge.delivered" -> {
                 val pdu = intent.getByteArrayExtra("pdu") ?: return
                 val format = intent.getStringExtra("format")
                 val status = try { SmsMessage.createFromPdu(pdu, format)?.status ?: return } catch (e: Exception) { return }

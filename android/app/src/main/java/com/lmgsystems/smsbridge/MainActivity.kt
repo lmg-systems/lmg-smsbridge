@@ -1,4 +1,4 @@
-package net.lgsystems.smsbridge
+package com.lmgsystems.smsbridge
 
 import android.Manifest
 import android.content.Intent
@@ -29,18 +29,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import kotlinx.coroutines.delay
-import net.lgsystems.smsbridge.ui.ActivityScreen
-import net.lgsystems.smsbridge.ui.Bad
-import net.lgsystems.smsbridge.ui.Check
-import net.lgsystems.smsbridge.ui.Need
-import net.lgsystems.smsbridge.ui.Ok
-import net.lgsystems.smsbridge.ui.OperationModel
-import net.lgsystems.smsbridge.ui.OperationScreen
-import net.lgsystems.smsbridge.ui.PairingScreen
-import net.lgsystems.smsbridge.ui.SettingsModel
-import net.lgsystems.smsbridge.ui.SettingsScreen
-import net.lgsystems.smsbridge.ui.SmsBridgeTheme
-import net.lgsystems.smsbridge.ui.Warn
+import com.lmgsystems.smsbridge.ui.ActivityScreen
+import com.lmgsystems.smsbridge.ui.Bad
+import com.lmgsystems.smsbridge.ui.Check
+import com.lmgsystems.smsbridge.ui.Need
+import com.lmgsystems.smsbridge.ui.Ok
+import com.lmgsystems.smsbridge.ui.OperationModel
+import com.lmgsystems.smsbridge.ui.OperationScreen
+import com.lmgsystems.smsbridge.ui.PairingScreen
+import com.lmgsystems.smsbridge.ui.SettingsModel
+import com.lmgsystems.smsbridge.ui.SettingsScreen
+import com.lmgsystems.smsbridge.ui.SmsBridgeTheme
+import com.lmgsystems.smsbridge.ui.Warn
 import org.json.JSONObject
 
 class MainActivity : ComponentActivity() {

@@ -5,7 +5,7 @@ declare(strict_types=1);
 
 namespace SmsBridge;
 
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 
 function defaults(): array
 {
@@ -341,22 +341,37 @@ function text_key(): string
 /**
  * The key is the one the stored text was written with: a fingerprint of it is kept in the settings the first
  * time. Null when it matches; else what is wrong (a database restored without its key file, or with another).
+ * A fingerprint that does not match is taken over when the key opens the newest stored text, or no text is
+ * kept: that is a fingerprint from before 1.3.0 (another check text), and nothing stored is lost.
  */
 function key_problem(): ?string
 {
     try {
-        $fp = substr(hash_hmac('sha256', 'lg-smsbridge key check', text_key()), 0, 16);
+        $fp = substr(hash_hmac('sha256', 'lmg-smsbridge key check', text_key()), 0, 16);
     } catch (\Throwable $e) {
         return 'The encryption key cannot be read: ' . $e->getMessage();
     }
     $known = setting('text_key_fingerprint');
-    if ($known === null) {
+    if ($known === null || (!hash_equals($known, $fp) && key_fits_stored_text())) {
         set_setting('text_key_fingerprint', $fp);
         return null;
     }
     return hash_equals($known, $fp) ? null
         : 'The encryption key is not the one the stored text was written with: the text cannot be read. '
           . 'Restore the key file (var/text.key) from the same backup as the database.';
+}
+
+/** Whether the key opens the newest encrypted text kept (sent or received); true when none is kept. */
+function key_fits_stored_text(): bool
+{
+    $newest = null;
+    foreach (['messages', 'inbound_messages'] as $table) {
+        $row = row("SELECT text, created_at FROM $table WHERE text LIKE 'enc%' ORDER BY created_at DESC, id DESC LIMIT 1");
+        if ($row && preg_match('/^enc[12]:/', (string) $row['text']) && ($newest === null || $row['created_at'] > $newest['created_at'])) {
+            $newest = $row;
+        }
+    }
+    return $newest === null || unseal((string) $newest['text']) !== null;
 }
 
 /**

@@ -1,4 +1,4 @@
-package net.lgsystems.smsbridge
+package com.lmgsystems.smsbridge
 
 import android.content.Context
 import android.content.SharedPreferences

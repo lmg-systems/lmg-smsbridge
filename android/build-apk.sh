@@ -4,7 +4,7 @@ set -e
 cd "$(dirname "$0")"
 export JAVA_HOME="${JAVA_HOME:-/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home}"
 export ANDROID_HOME="${ANDROID_HOME:-/opt/homebrew/share/android-commandlinetools}"
-CACHE="$HOME/.cache/lg-smsbridge"
+CACHE="$HOME/.cache/lmg-smsbridge"
 ./gradlew --project-cache-dir "$CACHE/gradle" assembleDebug "$@"
 VERSION=$(sed -n 's/.*versionName = "\(.*\)"/\1/p' app/build.gradle.kts)
 mkdir -p dist

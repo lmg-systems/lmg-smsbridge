@@ -1,6 +1,6 @@
 # ESP32 firmware — specification
 
-Status: **built** (`firmware/esp32/`) · version `esp32-1.1.0`
+Status: **built** (`firmware/esp32/`) · version `esp32-1.1.1`
 
 An ESP32 board with a 4G (LTE Cat-1) modem can replace the Android phone as an
 LMG-smsBridge sending device. To the server it is just another phone: it speaks the
@@ -115,7 +115,7 @@ Each build writes `firmware/esp32/dist/` (not in git): `lmg-smsbridge-esp32-<env
    `pio run -e tcall_a7670 -t upload --upload-port /dev/cu.usbserial-XXXX`. At the end it
    shows the board's set-up Wi-Fi name, factory password and device key, for its label.
 2. **With esptool only** (`pip install esptool`, no PlatformIO):
-   `esptool --chip esp32 -p /dev/cu.usbserial-XXXX -b 460800 write-flash 0x0 lmg-smsbridge-esp32-tcall_a7670-1.1.0.bin`.
+   `esptool --chip esp32 -p /dev/cu.usbserial-XXXX -b 460800 write-flash 0x0 lmg-smsbridge-esp32-tcall_a7670-1.1.1.bin`.
    Add `erase-flash` first for a new board. The password is then on the serial console.
 3. **From the browser** (Chrome or Edge on a computer, nothing to install): open the
    flasher page served over https:// or from localhost (`python3 -m http.server -d dist`,
@@ -150,9 +150,9 @@ Settings live in **NVS** (namespace `smsbridge`):
 
 Before 0.3.0 the board kept one network in `wifi_ssid`/`wifi_pass` and the default name
 was `ESP32 <last 4>`: 0.3.0 moves the network into the list and renames a board that still
-has the old default name. 1.1.0 does the same for `lg-smsbridge-<last 4>`, the default name
-before the product became LMG-smsBridge; a name chosen on the page or the server is kept.
-The set-up Wi-Fi becomes `LMG-smsBridge-XXXX` and the address `lmg-smsbridge-xxxx.local`.
+has the old default name; a name chosen on the page or the server is kept. The default name
+is `lmg-smsbridge-<last 4>`, the set-up Wi-Fi `LMG-smsBridge-XXXX` and the address
+`lmg-smsbridge-xxxx.local`.
 
 NVS encryption is enabled when the board's flash encryption is on (optional, §10).
 

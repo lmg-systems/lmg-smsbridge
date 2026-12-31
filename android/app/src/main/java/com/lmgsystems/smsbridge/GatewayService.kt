@@ -1,4 +1,4 @@
-package net.lgsystems.smsbridge
+package com.lmgsystems.smsbridge
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -26,7 +26,7 @@ class GatewayService : Service() {
     companion object {
         private const val CHANNEL = "gateway"
         private const val NOTIFICATION = 1
-        private const val ACTION_CHECK = "net.lgsystems.smsbridge.CHECK"
+        private const val ACTION_CHECK = "com.lmgsystems.smsbridge.CHECK"
         private val lock = Object()
         @Volatile private var running = false
         @Volatile private var wakeRequested = false

@@ -134,6 +134,10 @@ messages and get their results, with examples.
 4. Leave the phone on the charger and on Wi-Fi. On a dual-SIM phone, messages go out
    through the SIM chosen for SMS in Android's settings.
 
+From 1.3.0 the app has a new Android package (`com.lmgsystems.smsbridge`): it installs next to
+an app 1.2.0 or older instead of updating it. Pair the new one, start its gateway, then
+uninstall the old app and remove the old phone on the dashboard.
+
 ## ESP32 board (instead of a phone)
 
 A LilyGO T-Call A7670E (V1.0) board — an ESP32 and a 4G modem — does the same job as the

@@ -606,8 +606,8 @@ void setup() {
         cfg.save();
     }
     String suffix = deviceKey.substring(deviceKey.length() - 4);
-    // The defaults before 0.3.0 and before 1.1.0 (the LG-smsBridge name); a name the user chose stays.
-    if (cfg.name.isEmpty() || cfg.name == "ESP32 " + suffix || cfg.name == "lg-smsbridge-" + suffix) {
+    // The default before 0.3.0; a name the user chose stays.
+    if (cfg.name.isEmpty() || cfg.name == "ESP32 " + suffix) {
         cfg.name = "lmg-smsbridge-" + suffix;
         cfg.save();
     }

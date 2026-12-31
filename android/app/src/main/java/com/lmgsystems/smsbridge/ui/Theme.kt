@@ -1,4 +1,4 @@
-package net.lgsystems.smsbridge.ui
+package com.lmgsystems.smsbridge.ui
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
@@ -7,8 +7,8 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
-import net.lgsystems.smsbridge.ActivityLog
-import net.lgsystems.smsbridge.Phase
+import com.lmgsystems.smsbridge.ActivityLog
+import com.lmgsystems.smsbridge.Phase
 
 private val Light = lightColorScheme(
     primary = Color(0xFF2554C7), onPrimary = Color.White,

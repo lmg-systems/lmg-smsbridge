@@ -5,7 +5,7 @@ plugins {
 }
 
 // Build outputs live outside the project folder: cloud-synced folders break Gradle's caches.
-val outside = File(System.getProperty("user.home"), ".cache/lg-smsbridge/build")
+val outside = File(System.getProperty("user.home"), ".cache/lmg-smsbridge/build")
 allprojects {
     layout.buildDirectory.set(File(outside, project.name))
 }

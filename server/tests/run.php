@@ -1106,12 +1106,18 @@ try {
     [$c, , $j] = http('GET', "$base/health");
     check($rc === 0 && $j['checks']['cron'] === true && setting('cron_at') !== null, 'the cron leaves its time');
     $fp = setting('text_key_fingerprint');
-    set_setting('text_key_fingerprint', '0000000000000000');
+    $keyFile = "$dir/text.key";
+    $goodKey = file_get_contents($keyFile);
+    file_put_contents($keyFile, base64_encode(random_bytes(32)) . "\n");
     [$c, , $j] = http('GET', "$base/health");
     [, $b] = $admin('GET', "$base/admin");
-    check($c === 503 && $j['checks']['key'] === false && str_contains($b, 'not the one the stored text was written with'),
-        'another encryption key than the text was written with is noticed');
-    set_setting('text_key_fingerprint', (string) $fp);
+    check($c === 503 && $j['checks']['key'] === false && str_contains($b, 'not the one the stored text was written with')
+        && setting('text_key_fingerprint') === $fp, 'another encryption key than the text was written with is noticed');
+    file_put_contents($keyFile, $goodKey);
+    set_setting('text_key_fingerprint', '0000000000000000');
+    [$c, , $j] = http('GET', "$base/health");
+    check($j['checks']['key'] === true && setting('text_key_fingerprint') === $fp,
+        'a fingerprint from before 1.3.0, with the right key, is taken over');
     q("UPDATE messages SET created_at = ? WHERE status = 'queued' AND client_id = 0", [time()]);
     q("UPDATE devices SET last_seen_at = ?, active = 1, paused = 0 WHERE id = ?", [time(), $pIn]);
     q("UPDATE messages SET status = 'failed' WHERE status = 'queued' AND created_at < ?", [time() - 900]);
